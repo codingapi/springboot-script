@@ -35,3 +35,8 @@ build/
 
 ### Mac OS ###
 .DS_Store
+### WorkBuddy ###
+.workbuddy/
+
+### 本地测试库 ###
+*.db.mv.db.tmp
