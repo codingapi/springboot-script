@@ -1,6 +1,7 @@
 package com.codingapi.script.executor;
 
 import com.codingapi.script.context.GroovyScriptEngineContext;
+import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.domain.ScriptKeyRef;
 import com.codingapi.script.domain.ScriptMetadata;
@@ -44,6 +45,25 @@ public class ScriptExecutor implements ScriptGateway {
     public <T> T invoke(String metaType, String content, Map<String, Object> binds, Object... args) {
         ScriptMetadata metadata = ScriptMetadataContext.getInstance().requireByType(metaType);
         return invoke(metadata, content, TransactionMode.DEFAULT, binds, args);
+    }
+
+    /**
+     * 按 key 执行：正文由框架取回（走缓存），业务侧只持有 key。
+     * <p>
+     * key 非空但库里查不到时抛异常而不是返回 null —— 这是「脚本丢了」而不是「没配脚本」，
+     * 静默返回 null 会让调用方拿到莫名其妙的空结果。
+     */
+    @Override
+    public <T> T invokeKey(String metaType, String key, Map<String, Object> binds, Object... args) {
+        if (key == null || key.isBlank()) {
+            return null;
+        }
+        ScriptKeyRef ref = ScriptKeyRefContext.getInstance().load(key);
+        if (ref == null) {
+            throw new IllegalStateException("脚本不存在, key:" + key + ", type:" + metaType
+                    + "; 请确认脚本已保存, 或关闭 codingapi.script.key-strict 后按引用处理");
+        }
+        return invoke(metaType, ref, binds, args);
     }
 
     /**

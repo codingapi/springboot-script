@@ -34,4 +34,13 @@ public class ScriptProperties {
      */
     private int cacheSize = 1000;
 
+    /**
+     * KEY 模式严格校验：{@code @GroovyScript} 的 {@code String} 字段引用了库里不存在的 key 时，
+     * 保存业务对象直接失败。
+     * <p>
+     * 默认关闭 —— KEY 模式是「引用」，存量场景里业务行可能先落库、脚本后补；
+     * 关闭时只把字段值当 key 原样存下（与旧框架行为一致）。
+     */
+    private boolean keyStrict = false;
+
 }

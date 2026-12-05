@@ -4,6 +4,7 @@ import com.codingapi.script.cache.ScriptCacheSynchronizer;
 import com.codingapi.script.cache.ScriptContentCache;
 import com.codingapi.script.domain.ScriptKeyRef;
 import com.codingapi.script.repository.ScriptKeyRefRepository;
+import com.codingapi.script.scanner.ScriptRefField;
 import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import lombok.Getter;
 import org.slf4j.Logger;
@@ -15,13 +16,21 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * 脚本数据上下文：key 生命周期的唯一权威。
  * <p>
+ * 按字段模式分流（{@code @GroovyScript} 的 {@code mode}）：
+ * <ul>
+ *     <li><b>CONTENT</b>（{@code ScriptKeyRef} 字段）：写入正文并回填 key；删除业务对象时级联删除脚本；</li>
+ *     <li><b>KEY</b>（{@code String} 字段）：只把字段值当作已有脚本的引用，
+ *     不回填、不写正文、不级联删除 —— 脚本的生命周期由业务自己掌握（可能被多方共享）。</li>
+ * </ul>
+ * 两种模式可以在同一个聚合里混用，数据库列格式完全一致，因此存量字段可以逐表迁移。
+ * <p>
  * 写入策略刻意做成「每次都写」：key 已存在就整行覆盖，不做脏检查。
  * 脏检查要靠调用方（仓储/转换器/监听器）在正确时机触发，一旦漏掉就是静默丢数据；
  * 相比之下多一次 update 的代价可以忽略。
  * <p>
  * 触发时机有三种，互不排斥：
  * <ol>
- *     <li>JPA 实体监听器（默认开启，业务代码零改动）：insert/update 前回填 key 并写入，delete 前清理脚本；</li>
+ *     <li>Hibernate 会话拦截器（默认开启，业务代码零改动）：insert/update 前回填 key 并写入，delete 前清理脚本；</li>
  *     <li>{@code ScriptRepositorySupport}（可选）：在仓储里显式调用，适合非 JPA 场景或需要完全掌控时机的场景；</li>
  *     <li>直接调用本上下文的方法。</li>
  * </ol>
@@ -34,6 +43,12 @@ public class ScriptKeyRefContext {
     private final static ScriptKeyRefContext instance = new ScriptKeyRefContext();
 
     private ScriptKeyRefRepository scriptKeyRefRepository;
+
+    /**
+     * KEY 模式严格校验：字段引用的 key 在库里不存在时直接失败。
+     * 默认关闭 —— 存量数据可能先落业务行、后补脚本，关闭时只当引用处理。
+     */
+    private volatile boolean keyStrict = false;
 
     /**
      * 正文缓存：读路径本来就要取正文，命中即省一次查询
@@ -61,6 +76,15 @@ public class ScriptKeyRefContext {
         if (synchronizer != null) {
             this.synchronizers.add(synchronizer);
         }
+    }
+
+    /**
+     * 设置 KEY 模式是否严格校验
+     *
+     * @param keyStrict true 时引用了不存在的 key 会抛异常
+     */
+    public void setKeyStrict(boolean keyStrict) {
+        this.keyStrict = keyStrict;
     }
 
     /**
@@ -100,12 +124,18 @@ public class ScriptKeyRefContext {
     }
 
     /**
-     * 扫描目标对象（含子对象与集合元素）上的脚本字段并持久化
+     * 扫描目标对象（含子对象与集合元素）上的脚本字段并持久化。
+     * <p>
+     * 只有 CONTENT 模式会写库；KEY 模式按 {@link #setKeyStrict(boolean)} 决定是否校验引用存在。
      *
      * @param target 业务对象（聚合根）
      */
     public void persist(Object target) {
-        for (var field : ScriptRefFieldScanner.scan(target)) {
+        for (ScriptRefField field : ScriptRefFieldScanner.scan(target)) {
+            if (field.isKeyMode()) {
+                validateKeyReference(field);
+                continue;
+            }
             persist(field.metaType(), field.ref());
         }
     }
@@ -147,21 +177,26 @@ public class ScriptKeyRefContext {
     }
 
     /**
-     * 删除目标对象（含子对象与集合元素）上脚本字段对应的脚本
+     * 删除目标对象（含子对象与集合元素）上 CONTENT 模式脚本字段对应的脚本。
+     * <p>
+     * KEY 模式是「引用」，不在这里删除：同一个 key 可能被多个业务对象共享，
+     * 脚本生命周期由业务自己掌握。
      *
      * @param target 业务对象（聚合根）
      */
     public void delete(Object target) {
-        for (var field : ScriptRefFieldScanner.scan(target)) {
-            delete(field.ref().key());
+        for (ScriptRefField field : ScriptRefFieldScanner.scan(target)) {
+            if (field.isContentMode()) {
+                delete(field.ref().key());
+            }
         }
     }
 
     /**
-     * 读取脚本（key 失效时降级为空正文，不抛异常）
+     * 读取脚本（key 失效时返回 null，不抛异常）
      *
      * @param key 脚本 key
-     * @return 脚本引用，key 为空返回 null
+     * @return 脚本引用，不存在返回 null
      */
     public ScriptKeyRef load(String key) {
         if (key == null) {
@@ -178,6 +213,27 @@ public class ScriptKeyRefContext {
         }
         this.cache.put(ref);
         return ref;
+    }
+
+    /**
+     * 脚本是否存在（走缓存，不产生「降级」告警）
+     *
+     * @param key 脚本 key
+     * @return 是否存在
+     */
+    public boolean contains(String key) {
+        if (key == null) {
+            return false;
+        }
+        if (this.cache.get(key) != null) {
+            return true;
+        }
+        ScriptKeyRef ref = repository().getByKey(key);
+        if (ref != null) {
+            this.cache.put(ref);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -202,6 +258,20 @@ public class ScriptKeyRefContext {
      */
     public boolean holdsScript(Object target) {
         return target != null && ScriptRefFieldScanner.hasScriptField(target.getClass());
+    }
+
+    /**
+     * KEY 模式引用校验（仅在 keyStrict 开启时查库）
+     */
+    private void validateKeyReference(ScriptRefField field) {
+        if (!this.keyStrict) {
+            return;
+        }
+        if (!contains(field.key())) {
+            throw new IllegalStateException("KEY 模式引用的脚本不存在, 字段:" + field.describe()
+                    + ", key:" + field.key()
+                    + "。请先保存脚本, 或关闭 codingapi.script.key-strict");
+        }
     }
 
     /**

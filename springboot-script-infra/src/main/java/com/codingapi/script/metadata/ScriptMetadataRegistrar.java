@@ -1,6 +1,7 @@
 package com.codingapi.script.metadata;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.annotation.ScriptType;
 import com.codingapi.script.autoconfigure.ScriptProperties;
 import com.codingapi.script.context.GroovyMetadataContext;
@@ -9,6 +10,7 @@ import com.codingapi.script.domain.ScriptMetadata;
 import com.codingapi.script.repository.ScriptMetadataRepository;
 import com.codingapi.script.metadata.ScriptDeclarationScanner;
 import com.codingapi.script.scanner.GroovyMetadataScanner;
+import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import com.codingapi.script.scanner.ScriptMetadataScanner;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.metamodel.EntityType;
@@ -22,7 +24,6 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.util.ReflectionUtils;
 
 import java.lang.reflect.Modifier;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -104,7 +105,15 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
     }
 
     /**
-     * 校验实体上 {@code @GroovyScript(type)} 引用的元数据是否存在
+     * 校验实体上的脚本字段声明，并核对 {@code @GroovyScript(type)} 引用的元数据是否存在。
+     * <p>
+     * 启动期做两件事：
+     * <ol>
+     *     <li>模式与字段类型不匹配（{@code mode=KEY} 打在值对象上、{@code mode=CONTENT} 打在 String 上、
+     *     注解打在其它类型上）直接失败 —— 这类错误与运行数据无关，越早暴露越好；</li>
+     *     <li>引用了未注册的 type 时告警（{@code metadata-strict=true} 则失败）。</li>
+     * </ol>
+     * 同时输出 CONTENT / KEY 字段数量，便于存量迁移时确认「哪些字段还在 KEY 模式」。
      */
     private void validateEntityReferences(ScriptMetadataContext context) {
         EntityManagerFactory entityManagerFactory = this.entityManagerFactoryProvider.getIfAvailable();
@@ -112,26 +121,35 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
             return;
         }
         Set<String> missing = new TreeSet<>();
-        List<String> references = new ArrayList<>();
+        int[] contentFields = {0};
+        int[] keyFields = {0};
         for (EntityType<?> entityType : entityManagerFactory.getMetamodel().getEntities()) {
             Class<?> javaType = entityType.getJavaType();
             ReflectionUtils.doWithFields(javaType, field -> {
+                if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
+                    return;
+                }
+                ScriptMode mode = ScriptRefFieldScanner.resolveMode(field);
+                if (mode == null) {
+                    return;
+                }
+                if (mode == ScriptMode.CONTENT) {
+                    contentFields[0]++;
+                } else {
+                    keyFields[0]++;
+                }
                 GroovyScript annotation = field.getAnnotation(GroovyScript.class);
                 if (annotation == null || annotation.type().isBlank()) {
                     return;
                 }
-                if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
-                    return;
-                }
                 String type = annotation.type();
-                references.add(javaType.getName() + "#" + field.getName() + " -> " + type);
                 if (!context.exists(type)) {
                     missing.add(type + " (" + javaType.getName() + "#" + field.getName() + ")");
                 }
             });
         }
+        log.info("脚本字段声明校验通过, CONTENT 字段:{}, KEY 字段:{}", contentFields[0], keyFields[0]);
         if (missing.isEmpty()) {
-            log.info("脚本元数据引用校验通过, 脚本字段数量:{}", references.size());
             return;
         }
         String message = "脚本元数据缺失, 以下字段引用了未注册的 type: " + String.join(", ", missing);

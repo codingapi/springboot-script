@@ -1,6 +1,7 @@
 package com.codingapi.script.scanner;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.domain.ScriptKeyRef;
 import org.springframework.util.ReflectionUtils;
 
@@ -15,16 +16,16 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 脚本字段扫描器。
+ * 脚本字段扫描器（支持 CONTENT / KEY 双模）。
  * <p>
- * 规则：
+ * 识别规则：
  * <ol>
- *     <li>字段类型是 {@link ScriptKeyRef} 即视为脚本字段，注解 {@code @GroovyScript} 可选
- *     —— 注解只用于提供 metadata 的 type，不写注解时 type 为 null；</li>
- *     <li>命中的字段类型不是 {@link ScriptKeyRef} 直接 fail-fast，避免「注解了但收不到值」的静默失效
- *     （旧实现 {@code findFieldAnnotationValue(..., String.class)} 对值对象字段会递归进去而永远收集不到）；</li>
- *     <li>支持父类型声明（{@code ReflectionUtils.doWithFields} 本身会走父类链），
- *     也支持脚本字段落在子对象、集合元素、Map value 里；</li>
+ *     <li>字段类型是 {@link ScriptKeyRef} → CONTENT 模式，注解可选（类型已表达意图）；</li>
+ *     <li>字段类型是 {@code String} 且带 {@code @GroovyScript} → KEY 模式，
+ *     与旧框架 {@code @GroovyScript String} 语义一致；字符串字段不加注解不会被误判为脚本；</li>
+ *     <li>注解打在其它类型上、或 {@code mode} 与字段类型冲突（{@code KEY} 配值对象、
+ *     {@code CONTENT} 配 String）→ 立即 fail-fast，不留「注解了却收不到值」的静默失效；</li>
+ *     <li>支持父类型声明、子对象、集合元素、Map value 里的脚本字段；</li>
  *     <li>对象图遍历按 <b>对象身份</b> 去重并限制深度，双向关联、自引用、环形聚合都不会无限递归；</li>
  *     <li>不进入 JPA 延迟代理与持久化集合（它们各自有独立的实体回调），避免扫描动作触发懒加载。</li>
  * </ol>
@@ -85,6 +86,23 @@ public final class ScriptRefFieldScanner {
     }
 
     /**
+     * 判断单个字段是不是脚本字段，并顺带校验模式与类型是否匹配。
+     * <p>
+     * 启动期校验用：不读字段值，只验证声明，把错误提前到应用启动阶段。
+     *
+     * @param field 字段
+     * @return 模式；不是脚本字段时返回 {@code null}
+     */
+    public static ScriptMode resolveMode(Field field) {
+        GroovyScript annotation = field.getAnnotation(GroovyScript.class);
+        if (annotation == null && field.getType() != ScriptKeyRef.class) {
+            return null;
+        }
+        ScriptMode declared = annotation == null ? ScriptMode.AUTO : annotation.mode();
+        return ScriptMode.resolve(declared, field.getType(), describe(field));
+    }
+
+    /**
      * 类型（含父类型）上是否直接声明了脚本字段。
      * <p>
      * 结果按类型缓存，用于实体监听器在每次 insert/update/delete 时快速短路，
@@ -100,12 +118,16 @@ public final class ScriptRefFieldScanner {
         return SCRIPT_FIELD_TYPES.computeIfAbsent(type, clazz -> {
             boolean[] found = {false};
             ReflectionUtils.doWithFields(clazz, field -> {
-                if (field.getType() == ScriptKeyRef.class) {
+                if (!found[0] && resolveMode(field) != null) {
                     found[0] = true;
                 }
             });
             return found[0];
         });
+    }
+
+    private static String describe(Field field) {
+        return field.getDeclaringClass().getName() + "#" + field.getName();
     }
 
     /**
@@ -161,30 +183,38 @@ public final class ScriptRefFieldScanner {
                 if (skipField(field)) {
                     return;
                 }
-                Object value;
-                try {
-                    field.setAccessible(true);
-                    value = field.get(target);
-                } catch (RuntimeException e) {
-                    // JDK 模块限制或代理对象访问失败，视为无脚本字段
-                    return;
-                }
-                GroovyScript annotation = field.getAnnotation(GroovyScript.class);
-                if (annotation != null && field.getType() != ScriptKeyRef.class) {
-                    throw new IllegalStateException("@GroovyScript 字段类型必须是 ScriptKeyRef, 当前为 "
-                            + field.getDeclaringClass().getName() + "#" + field.getName()
-                            + " (" + field.getType().getName() + ")");
-                }
-                if (field.getType() == ScriptKeyRef.class) {
-                    if (value != null && this.visitedRefs.add(value)) {
-                        this.result.add(new ScriptRefField(field, metaType(annotation), (ScriptKeyRef) value));
+                ScriptMode mode = resolveMode(field);
+                if (mode == null) {
+                    // 普通字段：只在需要深度扫描时继续向下
+                    if (this.deep) {
+                        visit(readValue(field, target), depth + 1);
                     }
                     return;
                 }
-                if (this.deep) {
-                    visit(value, depth + 1);
+                Object value = readValue(field, target);
+                GroovyScript annotation = field.getAnnotation(GroovyScript.class);
+                String metaType = metaType(annotation);
+                if (mode == ScriptMode.CONTENT) {
+                    if (value != null && this.visitedRefs.add(value)) {
+                        this.result.add(ScriptRefField.content(field, metaType, (ScriptKeyRef) value));
+                    }
+                    return;
+                }
+                // KEY 模式：字段值就是 key，空值视为「未配置脚本」，不参与持久化
+                if (value instanceof String key && !key.isBlank()) {
+                    this.result.add(ScriptRefField.key(field, metaType, key));
                 }
             });
+        }
+
+        private Object readValue(Field field, Object target) {
+            try {
+                field.setAccessible(true);
+                return field.get(target);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                // JDK 模块限制或代理对象访问失败，视为无值
+                return null;
+            }
         }
 
         private boolean skipField(Field field) {

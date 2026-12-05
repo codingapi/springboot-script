@@ -129,6 +129,7 @@ public class ScriptAutoConfiguration {
         public void afterPropertiesSet() {
             ScriptKeyRefContext.getInstance().register(this.scriptKeyRefRepository);
             ScriptKeyRefContext.getInstance().setCacheSize(this.scriptProperties.getCacheSize());
+            ScriptKeyRefContext.getInstance().setKeyStrict(this.scriptProperties.isKeyStrict());
             ScriptMetadataContext.getInstance().register(this.scriptMetadataRepository);
         }
     }
