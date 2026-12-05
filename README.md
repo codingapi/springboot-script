@@ -1,0 +1,326 @@
+# springboot-script
+
+面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦，
+支持「字段值是正文」与「字段值是 key」两种形态逐字段共存，存量代码可以零改动接入。
+
+对应议题：[codingapi/springboot-script#1](https://github.com/codingapi/springboot-script/issues/1)，
+设计来源：[codingapi/springboot-framework#236](https://github.com/codingapi/springboot-framework/issues/236)。
+
+## 一、和旧框架的关系
+
+`springboot-framework@17.3.x` 的 `springboot-starter-script` 把 metadata、key、正文都塞进
+`GroovyScript` 一个对象，由此带来三个绕不开的问题：
+
+1. 定义 `GroovyScript` 时必须先给一段初始脚本 —— 只是为了「有个地方放类型约束」；
+2. 业务表只能存 key，于是业务对象创建前必须先造脚本，脚本造了业务对象没建就变成垃圾数据；
+3. `GroovyScript` 是大对象，改正文却连带重写元数据。
+
+本工程是**重写**，不是兼容升级（坐标、包名、注解、执行入口都变了）。核心变化：
+
+| 旧 | 新 |
+|---|---|
+| `GroovyScript` 一个对象承担三件事 | `ScriptMetadata`（类型约束，按 `type` 索引）+ `ScriptKeyRef`（正文，按 `key` 索引） |
+| 必须有脚本才有元数据 | `@ScriptType` 声明类独立产生元数据，一个脚本都没建也能拿到类型约束 |
+| 字段只能是 `String`（存 key） | `String`（KEY）与 `ScriptKeyRef`（CONTENT）逐字段可选 |
+| 编辑器自造临时 key，`GroovyScript#temp()` | 新建由框架生成 key，无临时态 |
+
+## 二、模块
+
+| 模块 | 职责 | 说明 |
+|---|---|---|
+| `springboot-script-annotation` | 注解与编辑器 schema 模型 | 业务代码基本只需要用到这里的注解 |
+| `springboot-script-framework` | 值对象、扫描器、上下文、执行器、缓存 | 不依赖 Spring Boot 自动装配，纯能力 |
+| `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、自动装配 | 持久化与生命周期挂载 |
+| `springboot-script-interface` | REST 接口（元数据、正文读写、校验、试运行） | 仅 Web 应用生效，可关闭 |
+| `springboot-script-starter` | 聚合上面四个模块 | 业务引入这一个即可 |
+
+## 三、快速开始
+
+### 1. 引入依赖
+
+```xml
+<dependency>
+    <groupId>com.codingapi.script</groupId>
+    <artifactId>springboot-script-starter</artifactId>
+    <version>1.0-SNAPSHOT</version>
+</dependency>
+```
+
+### 2. 建表
+
+`ddl-auto` 交给 Hibernate 也可以，生产环境建议显式建表：
+
+```sql
+create table t_script_key (
+    id          varchar(64)  not null primary key,
+    meta_type   varchar(64),
+    content     text         not null,
+    update_time bigint
+);
+
+create table t_script_metadata (
+    type        varchar(128) not null primary key,
+    description varchar(512),
+    method      varchar(128),
+    return_type varchar(255),
+    binds       varchar(1024),
+    requests    varchar(1024),
+    tag         varchar(128),
+    remark      varchar(512)
+);
+```
+
+`meta_type` 刻意可为空：字段没有声明 `@GroovyScript(type)` 时框架只存正文，不猜类型。
+
+### 3. 声明脚本类型（元数据）
+
+```java
+@Component
+@ScriptType(type = "order", method = "execute", returnType = String.class, description = "订单脚本")
+public class OrderScriptDeclaration {
+
+    @ScriptBind            // 脚本里可直接访问的变量
+    private Order order;
+
+    @ScriptRequest("operator")   // 主函数参数，顺序即声明顺序
+    private String operator;
+}
+```
+
+启动时框架会扫描它，登记并幂等落库到 `t_script_metadata`，同时生成编辑器 schema。
+`@ScriptType` 类不必是 Bean，也可以在配置里用 `metadata-scan-packages` 指定扫描包。
+
+### 4. 业务对象与实体
+
+CONTENT 模式（推荐）：业务始终持有正文。
+
+```java
+public class Order {
+    private long id;
+    private String name;
+
+    @GroovyScript(type = "order")
+    private ScriptKeyRef script;      // 值对象，content 不可变
+}
+```
+
+```java
+@Entity
+@Table(name = "t_order")
+public class OrderEntity {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private long id;
+
+    private String name;
+
+    @GroovyScript(type = "order")
+    @Convert(converter = ScriptKeyRefConverter.class)
+    private ScriptKeyRef script;      // 列里仍然存 key
+}
+```
+
+转换器只做 `字段值 ↔ key` 映射，不写库。写脚本由框架拦截器完成，业务仓储一行都不用改：
+
+```java
+@Repository
+@RequiredArgsConstructor
+public class OrderRepository {
+    private final OrderEntityRepository entityRepository;
+
+    public void save(Order order) {
+        OrderEntity entity = OrderConvertor.convert(order);   // 普通字段映射
+        entityRepository.save(entity);
+        order.setId(entity.getId());
+    }
+}
+```
+
+### 5. 读写与执行
+
+```java
+// 新建
+Order order = new Order();
+order.setScript(ScriptKeyRef.of("def execute(String operator) { return 'hi ' + operator }"));
+orderRepository.save(order);                       // 保存后 key 已回填
+
+// 修改（load → change → save，change 返回新实例）
+Order loaded = orderRepository.getById(id);
+loaded.setScript(loaded.getScript().change("def execute(String operator) { return 'hello ' + operator }"));
+orderRepository.save(loaded);
+
+// 执行
+String result = scriptGateway.invoke("order", loaded.getScript(), null, "lorne");
+```
+
+## 四、双模字段（CONTENT / KEY）
+
+### 规则
+
+| 字段声明 | 模式 | 字段值 | 落库 | 删除业务对象 | 执行入口 |
+|---|---|---|---|---|---|
+| `ScriptKeyRef script` | CONTENT | 脚本正文 | 写脚本行并回填 key，列里存 key | 级联删除脚本 | `invoke(...)` |
+| `String script` + `@GroovyScript` | KEY | 脚本 key | 原样存 key，不碰脚本表 | **不删除**（引用语义） | `invokeKey(...)` |
+
+不加注解的 `String` 字段不会被识别为脚本，普通字符串不受影响。
+
+```java
+public class LegacyOrder {
+
+    @GroovyScript(type = "order")                        // KEY：存量写法
+    private String script;
+
+    @GroovyScript(type = "order", mode = ScriptMode.CONTENT)
+    private ScriptKeyRef contentScript;                  // CONTENT：新写法
+}
+```
+
+两个字段在数据库层面完全同构（都是存 key 的 `varchar`），所以同一个聚合里可以混用，
+也可以按表、按模块逐步迁移。
+
+### 模式是逐字段的，且可以随时互换
+
+| 方向 | 改动 | 是否需要改表 / 洗数据 |
+|---|---|---|
+| `String`（KEY）→ `ScriptKeyRef`（CONTENT） | 字段类型改掉，加 `@Convert` | **不需要**，列里本来就是 key，读出来 `load(key)` 得到正文 |
+| `ScriptKeyRef`（CONTENT）→ `String`（KEY） | 去掉 `@Convert`，类型改 `String` | **不需要**，业务侧直接拿到 key |
+
+这是双模最有价值的地方：迁移不是「数据迁移」，只是「字段声明迁移」。
+
+### 模式与类型冲突一律 fail-fast
+
+| 声明 | 结果 |
+|---|---|
+| `@GroovyScript(mode = KEY)` 打在 `ScriptKeyRef` 上 | 启动失败：`mode = KEY` 要求 `String` |
+| `@GroovyScript(mode = CONTENT)` 打在 `String` 上 | 启动失败：`CONTENT` 需要值对象携带 key |
+| `@GroovyScript` 打在 `Integer` 等类型上 | 启动失败：字段类型不支持 |
+| `@GroovyScript` 打在 `String` 上 | 合法，KEY 模式 |
+
+校验发生在应用启动阶段（`ScriptMetadataRegistrar` 遍历 JPA 元模型），不等到运行时第一次保存。
+
+### 执行：一个入口搞定两种模式
+
+```java
+// CONTENT
+scriptGateway.invoke("order", order.getScript(), binds, args);
+
+// KEY：正文由框架按 key 取回（走缓存）
+scriptGateway.invokeKey("order", order.getScript(), binds, args);
+
+// 迁移期推荐：字段类型换了，调用点不用改
+scriptGateway.invokeField("order", order.getScript(), binds, args);
+```
+
+`invokeKey` 对「key 为空」返回 `null`（没配脚本），对「key 非空但库里没有」抛异常
+（脚本丢了），两种情况语义不同，不混在一起。
+
+## 五、生命周期
+
+### 挂载点
+
+| 触发 | 行为 |
+|---|---|
+| `insert` / `update` | 扫对象图上的脚本字段：CONTENT 写脚本行并回填 key；KEY 只校验（可选） |
+| `delete` | CONTENT 字段级联删除脚本；KEY 字段不删 |
+| `select` | 通过 `AttributeConverter` 把列里的 key 读成正文（走 LRU 缓存） |
+
+挂载方式是 Hibernate `Interceptor`（`hibernate.session_factory.interceptor`），
+不是 JPA 实体监听器，也不是 `AttributeConverter` 里写库 —— 后两者在 flush 期间追加的写动作
+会被 `ActionQueue` 丢弃，这是本项目早期版本真实的丢数据故障，详见 [docs/design-notes.md](docs/design-notes.md)。
+
+关闭自动行为：`codingapi.script.entity-interceptor=false`，
+然后改用 `ScriptRepositorySupport`（JPA 之外的场景）或直接调 `ScriptKeyRefContext`。
+
+### 写入策略：每次都写
+
+只要实体有任何脏字段，脚本行就会被整行覆盖一次，不做脏检查。
+
+脏检查依赖调用方在正确时机触发（转换器/监听器/仓储），一旦漏掉就是**静默丢数据**；
+相比之下多一次 `update` 的代价可以忽略。这是刻意的取舍。
+
+### 缓存
+
+- 正文按 key 做 LRU（默认 1000 条，`codingapi.script.cache-size` 可调）；
+- 写入/删除后**失效**而不是**写缓存** —— 写操作在事务提交前，回滚会让缓存留下库里不存在的正文；
+- 多实例部署接 `ScriptCacheSynchronizer`：本实例写后广播 key，其它实例收到后 `invalidate(key)`。
+  不做正文广播（正文可能很大），漏一条消息最多多读一次库，不会读到错误内容；
+- 裸 SQL 改脚本表不会触发失效，这是缓存语义而不是缺陷。
+
+## 六、REST 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/script/metadata` | 全部脚本类型（列表页） |
+| GET | `/api/script/metadata/{type}` | 单个类型的元数据 |
+| GET | `/api/script/metadata/{type}/schema` | 编辑器 schema（绑定字段、可调函数、参数说明） |
+| GET | `/api/script/{key}` | 读脚本正文 |
+| POST | `/api/script` | 保存：不带 `key` 新建（框架生成），带 `key` 覆盖正文 |
+| POST | `/api/script/compile` | 语法校验（不落库） |
+| POST | `/api/script/execute` | 试运行（`binds` 按元数据声明的类型反序列化） |
+
+关闭接口层：`codingapi.script.web.enable=false`。接口层只在 Web 应用且执行器就绪时装配。
+
+## 七、配置项
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `codingapi.script.entity-interceptor` | `true` | 是否注册 Hibernate 拦截器自动处理脚本 |
+| `codingapi.script.cache-size` | `1000` | 正文 LRU 上限，`<=0` 用默认值 |
+| `codingapi.script.key-strict` | `false` | KEY 模式引用的 key 不存在时，保存业务对象直接失败 |
+| `codingapi.script.metadata-registrar` | `true` | 启动时扫描并注册元数据 |
+| `codingapi.script.metadata-strict` | `false` | 字段引用了未注册的 `type` 时启动失败（默认只告警） |
+| `codingapi.script.metadata-scan-packages` | 空 | 额外扫描的声明包（声明类不是 Bean 时用） |
+| `codingapi.script.web.enable` | `true` | 是否装配 REST 接口层 |
+
+## 八、从 `springboot-starter-script` 迁移
+
+| 步骤 | 动作 |
+|---|---|
+| 1 | 替换依赖坐标（`com.codingapi.springboot:springboot-starter-script` → `com.codingapi.script:springboot-script-starter`） |
+| 2 | 包名 `com.codingapi.springboot.script` → `com.codingapi.script` |
+| 3 | 旧的 `@GroovyScript String` 字段**先保持不动**（KEY 模式，行为一致），只补 `type` 属性 |
+| 4 | 把旧 `GroovyScript` 里携带的 method/returnType 搬到 `@ScriptType` 声明类 |
+| 5 | 需要的字段逐个改成 `ScriptKeyRef` + `@Convert`，不需要改表 |
+| 6 | 执行入口从 `GroovyScript.execute(...)` 换成 `scriptGateway.invoke/invokeKey/invokeField(...)` |
+
+KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框架只当引用。
+
+## 九、已知边界
+
+1. **批量删除不触发拦截器**：`deleteAllInBatch`、`@Modifying` JPQL 批量删除不会走
+   `Interceptor#onDelete`，CONTENT 脚本会残留。需要补巡检：
+
+   ```sql
+   select o.id, o.content_script from t_order o
+   left join t_script_key k on k.id = o.content_script
+   where o.content_script is not null and k.id is null;
+   ```
+
+2. **共享 key 只适合 KEY 模式**：同一个 key 被多个聚合引用时，CONTENT 的级联删除会把别人的脚本删掉。
+   CONTENT 语义是「脚本从属于聚合」，共享场景请用 KEY 模式。
+
+3. **KEY 模式下字段里塞正文**：非 strict 时会当 key 原样存下（与旧框架一致），之后执行会「脚本不存在」。
+   要么先保存脚本拿 key，要么直接改成 CONTENT 模式。
+
+4. **拦截器是全局单例**：应用自己配了 `hibernate.session_factory.interceptor` 时会被替换并打 WARN，
+   需要共存请写委托组合器。
+
+5. **分层待收敛**：`springboot-script-framework` 仍保留 `ScriptKeyRefConverter`（依赖 `jakarta.persistence`），
+   建议后续下沉到 infra；`springboot-script-annotation` 继承了父 pom 的公共依赖，
+   并非严格零依赖，后续可把父 pom 的 `<dependencies>` 下沉到各模块。
+
+## 十、测试
+
+```bash
+mvn clean test
+```
+
+覆盖范围：
+
+- framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效；
+- infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
+  元数据注册与引用校验；
+- interface：接口层读写与异常映射。
+
+## 十一、设计决策
+
+关键取舍与被否掉的方案（含实测 SQL 轨迹）见 [docs/design-notes.md](docs/design-notes.md)。

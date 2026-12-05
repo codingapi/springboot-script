@@ -1,0 +1,160 @@
+# 设计决策记录
+
+记录关键取舍、被否掉的方案，以及支撑判断的实测结果。
+这里是「为什么这么写」的答案，使用方式见 [README](../README.md)。
+
+## 1. 元数据必须能独立于脚本存在
+
+**问题**：旧框架 `new GroovyScript(key, type, method, returnType)` —— 类型约束寄生在脚本实例上。
+后果是「没建脚本就拿不到方法名」，业务对象想执行脚本必须先建一个脚本，而脚本建了业务对象没建，
+就留下永远没人用的孤儿行。
+
+**决策**：`ScriptMetadata` 以 `type` 为主键，由 `@ScriptType` 声明类在启动时产生。
+`@GroovyScript(type = "order")` 只是**引用**，缺 type 的脚本照样落库执行（整体运行）。
+
+**收益**：
+
+- 新增业务对象不需要先造空脚本；
+- 一个脚本都没建时，前端编辑器也能拿到完整类型约束（`GET /api/script/metadata/{type}/schema`）；
+- 元数据集中在声明类，改方法名不用去改一堆脚本行。
+
+**代价**：多一张表、启动时多一次扫描。启动期用 JPA 元模型反查字段引用，
+type 拼错在启动阶段告警（`metadata-strict=true` 直接失败），不等到第一次执行。
+
+## 2. key 必须跟着正文回读
+
+**问题**：早期实现里转换器拿到的其实是 key：
+
+```java
+public String convertToDatabaseColumn(ScriptKeyRef ref)  // 出：key
+public ScriptKeyRef convertToEntityAttribute(String key) // 入：key
+```
+
+但领域对象只保留了 `getContent()`，**身份信息在这一行被丢弃**：
+
+```java
+order.setScript(entity.getScript().getContent());   // key 没了
+```
+
+到保存时，`ScriptKeyRefParser` 面对一个裸 `String`，除了新生成一个 key 别无选择。
+它不是 bug 的源头，只是「信息已丢」的症状。
+
+**决策**：领域字段用值对象 `ScriptKeyRef`，同时携带 `content` 与 `key`，
+load 时 key 天然回到领域，save 时直接搬运。
+
+**约束（不是风格问题，是正确性问题）**：
+
+- `content` 不可变，`change(String)` 返回新实例 —— Hibernate 对带 converter 的属性做脏检查用 `equals`，
+  原地改会让 loadedState 与当前值同引用，被判定「未变更」→ 不发 UPDATE → 静默丢改动；
+- `equals/hashCode` 基于 `(key, content)`；
+- `bindKey` 只允许 `null → 值`，且幂等（同一对象多次 flush 只能产出一个 key），
+  所以回填修改本实例、不产生新对象。
+
+## 3. 写脚本只能走 Hibernate Interceptor + JDBC
+
+这是本项目踩得最深的一处。四个方案，前三个都实测失败：
+
+| 方案 | 结果 |
+|---|---|
+| `AttributeConverter#convertToDatabaseColumn` 里 `repository.put()` | ❌ `merge` 路径下写入被丢弃，业务表留下悬空 key、正文永久丢失；首次 `persist` 恰好能跑通，所以只测新增的 e2e 是绿的 |
+| `Integrator` + `EventListenerRegistry.appendListeners` | ❌ registry 里能看到监听器（`preInsert listeners=[ScriptEntityEventListener@...]`），但事件永不触发 —— 运行时用的是 SessionFactory 构建期的分组快照 |
+| JPA 实体监听器里用 `EntityManager` 写脚本 | ❌ 与第一条同因：`ActionQueue` 按进入时长度遍历，flush 期间追加的写被丢弃 |
+| `Interceptor` + JDBC upsert | ✅ 立即执行、同事务、拿到同一个连接 |
+
+**实测轨迹（修复后）**：
+
+```
+新建： update t_script_key set ... where id=?   → 0 行
+       insert into t_script_key (id, meta_type, content, update_time) values (?,?,?,?)
+更新： update t_script_key set content=?, meta_type=coalesce(?, meta_type), update_time=? where id=?
+       行数不变，无 insert
+删除： delete from t_script_key where id=?
+```
+
+**代价**：拦截器是 Hibernate 专有 API，且是全局单例（应用自己配的会被替换，已打 WARN）。
+非 Hibernate 场景走 `ScriptRepositorySupport`（可选基类）或直接调上下文。
+
+## 4. 宁可每次都写，也不做脏检查
+
+**决策**：key 存在就整行覆盖，`onFlushDirty` 只要触发就写一次。
+
+**理由**：脏检查需要调用方（转换器/监听器/仓储）在正确时机协作，漏一处就是静默丢数据；
+多一次 `update` 的代价相对于「脚本内容丢了」可以忽略。这也是业务侧「零改动」的前提
+—— 仓储里不写任何脚本代码，框架照样知道该写。
+
+**代价**：实体任意字段变更都会带一次脚本 `update`。对脚本这种低频写、高频读的数据可以接受。
+
+## 5. 双模以「字段类型」为界，数据库列保持同构
+
+**问题**：存量系统的字段是 `@GroovyScript String`（值 = key）。如果新框架只支持
+`ScriptKeyRef`，所有存量字段都要改类型，而改类型在很多人印象里意味着改表 + 洗数据。
+
+**决策**：同一张表、同一套列（都是存 key 的 `varchar`），用字段类型区分语义：
+
+| 字段类型 | 模式 | 字段值 |
+|---|---|---|
+| `ScriptKeyRef` | CONTENT | 正文 |
+| `String` + `@GroovyScript` | KEY | key |
+
+**关键性质**：迁移不是数据迁移，只是字段声明迁移。
+
+- KEY → CONTENT：改类型 + 加 `@Convert`。列里本来就是 key，读出来 `load(key)` 得到正文；
+- CONTENT → KEY：去掉 `@Convert`，类型改 `String`。业务侧直接拿到 key。
+
+两种方向都不需要动库、不需要双写、不需要停机。
+
+**为什么 `AUTO` 以类型推断而不是配置全局开关**：全局开关会让「一半表已迁移」的状态无法表达；
+逐字段声明允许按模块推进，同一个聚合里也能混用。显式 `mode` 只在「想提前失败」时才需要。
+
+**冲突处理**：`KEY` 配值对象、`CONTENT` 配 String、注解打在其它类型上，一律启动失败。
+放在启动期而不是运行期，是因为这类错误与数据无关，越早暴露越好。
+
+## 6. KEY 模式不级联删除、不写库
+
+**决策**：
+
+- KEY 字段保存时**不**碰脚本表（不回填、不写正文、不补 `meta_type`）；
+- 删除业务对象时**不**删除脚本。
+
+**理由**：KEY 是「引用」，同一个 key 可能被多个业务对象复用（旧框架里这是常见做法）。
+如果按 CONTENT 的语义级联删除，删一个业务对象会把别人的脚本一起删掉。
+
+CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
+
+**可选严格校验**：`key-strict=true` 时，保存前校验 key 是否存在，缺失直接失败。
+默认关闭是因为存量场景里业务行可能先落库、脚本后补，强制校验会挡住正常流程。
+
+## 7. 缓存只失效，不写入
+
+**决策**：写入/删除后 `evict(key)` 并广播，而不是把新正文塞进缓存。
+
+**理由**：写操作发生在事务提交前。如果此时写缓存而事务回滚，缓存里就留下了一个
+库里不存在的正文 —— 之后所有读都会拿到错误内容，且很难排查。
+失效最多多一次库查询，不会返回错误内容。
+
+**跨实例**：只广播 key（`ScriptCacheSynchronizer#publish`），不广播正文。
+正文可能很大；而且漏掉一条消息的后果是「多读一次库」，不是「读到错误内容」。
+
+**已知副作用**：Hibernate 对 `@Convert` 属性做 deepCopy 时会走 `convertToEntityAttribute` → `load(key)`，
+所以保存过程本身会回填一次缓存。裸 SQL 改脚本表不会让缓存失效，这属于缓存语义。
+
+## 8. 对象图扫描：按身份去重 + 深度上限
+
+**决策**：`ScriptRefFieldScanner` 遍历父类字段、子对象、`Iterable`/`Map`/数组，
+用 `IdentityHashMap` 记录已访问对象，深度上限 8；不进入 Hibernate 代理与持久化集合。
+
+**理由**：聚合里双向引用（`Order ↔ OrderLine`）很常见，按类型去重会漏掉同类型的多个子对象，
+按身份去重才能既终止环、又不丢字段。跳过代理是为了避免扫描动作触发懒加载
+（`$HibernateProxy`、`org.hibernate.*`、持久化集合）。
+
+**代价**：深度上限 8 是经验值，超过的聚合会被截断（日志不报错）。正常聚合 3~4 层足够。
+
+## 9. 还没收敛的部分
+
+| 项 | 现状 | 建议 |
+|---|---|---|
+| `ScriptKeyRefConverter` 在 framework | framework 依赖 `jakarta.persistence`（从 starter 传递） | 下沉到 infra，framework 只留纯值对象与 SPI |
+| annotation 模块并非零依赖 | 父 pom 的 `<dependencies>` 会注入 `spring-boot-starter`、`springboot-starter` | 把公共依赖下沉到各模块，annotation 显式声明零依赖并用 enforcer 守住 |
+| 批量删除 | `deleteAllInBatch` / JPQL 批量删除不触发拦截器，CONTENT 脚本残留 | 补巡检 SQL（README 已给），或提供显式批量清理接口 |
+| 共享 key | CONTENT 语义下删一个聚合会删掉共享脚本 | 文档已声明「共享请用 KEY 模式」，未做引用计数 |
+| 草稿 | 编辑器保存即正式写入 | 如需草稿，可加 `draft:` 命名空间，不落正式表 |
