@@ -1,0 +1,196 @@
+package com.codingapi.script.controller;
+
+import com.codingapi.script.annotation.ScriptBind;
+import com.codingapi.script.annotation.ScriptType;
+import com.codingapi.script.context.GroovyMetadataContext;
+import com.codingapi.script.context.ScriptKeyRefContext;
+import com.codingapi.script.context.ScriptMetadataContext;
+import com.codingapi.script.controller.pojo.ScriptExecuteRequest;
+import lombok.Data;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 接口层：元数据查询、脚本读写、语法校验、试运行
+ */
+public class ScriptControllerTest {
+
+    @Data
+    public static class BindOrder {
+        private String name;
+    }
+
+    @ScriptType(type = "order", method = "execute", description = "订单脚本")
+    public static class OrderDeclaration {
+        @ScriptBind
+        private BindOrder order;
+    }
+
+    private InMemoryScriptRepository repository;
+
+    private MockMvc mockMvc;
+
+    @BeforeEach
+    public void setUp() {
+        this.repository = new InMemoryScriptRepository();
+        ScriptKeyRefContext.getInstance().register(this.repository);
+
+        ScriptMetadataContext.getInstance().clear();
+        ScriptMetadataContext.getInstance().register(
+                com.codingapi.script.scanner.ScriptMetadataScanner.scan(OrderDeclaration.class));
+        GroovyMetadataContext.getInstance().clear();
+        GroovyMetadataContext.getInstance().register("order",
+                com.codingapi.script.scanner.GroovyMetadataScanner.scan(OrderDeclaration.class));
+
+        this.mockMvc = MockMvcBuilders.standaloneSetup(
+                        new ScriptMetadataController(),
+                        new ScriptController(new com.codingapi.script.executor.ScriptExecutor(),
+                                new com.fasterxml.jackson.databind.ObjectMapper()))
+                .setControllerAdvice(new ScriptExceptionHandler())
+                .build();
+    }
+
+    @Test
+    public void shouldListMetadata() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].type").value("order"))
+                .andExpect(jsonPath("$[0].method").value("execute"))
+                .andExpect(jsonPath("$[0].binds[0].name").value("order"))
+                .andExpect(jsonPath("$[0].binds[0].dataType").value("BindOrder"));
+    }
+
+    @Test
+    public void shouldGetMetadataByType() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata/order"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.description").value("订单脚本"));
+
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata/unknown"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    public void shouldReturnEditorSchema() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata/order/schema"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mainMethod").value("execute"))
+                .andExpect(jsonPath("$.binds[0].name").value("order"));
+    }
+
+    @Test
+    public void shouldCreateScriptWithoutKey() throws Exception {
+        String body = mockMvc.perform(MockMvcRequestBuilders.post("/api/script")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"order\",\"content\":\"def execute() { 1 }\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").value("def execute() { 1 }"))
+                .andReturn().getResponse().getContentAsString();
+
+        String key = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("key").asText();
+        Assertions.assertFalse(key.isBlank());
+        Assertions.assertEquals(1, repository.rows.size());
+
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/" + key))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").value("def execute() { 1 }"));
+    }
+
+    @Test
+    public void shouldOverwriteExistingKey() throws Exception {
+        this.repository.rows.put("k1", "def execute() { 1 }");
+
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"order\",\"key\":\"k1\",\"content\":\"def execute() { 2 }\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.key").value("k1"));
+
+        Assertions.assertEquals(1, repository.rows.size());
+        Assertions.assertEquals("def execute() { 2 }", repository.rows.get("k1"));
+    }
+
+    @Test
+    public void shouldReadBackUnknownKeyAs404() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/none"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    public void shouldValidateSyntax() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script/compile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"def execute() { 1 }\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script/compile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"def execute( {\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false));
+    }
+
+    @Test
+    public void shouldExecuteWithConvertedBinds() throws Exception {
+        ScriptExecuteRequest request = new ScriptExecuteRequest();
+        request.setType("order");
+        request.setContent("def execute() { return order.name }");
+        Map<String, Object> binds = new HashMap<>();
+        binds.put("order", Map.of("name", "A-1"));
+        request.setBinds(binds);
+
+        String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(request);
+
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script/execute")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").value("A-1"));
+    }
+
+    @Test
+    public void shouldFailFastOnMissingMetadata() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script/execute")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"unknown\",\"content\":\"1\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").exists());
+    }
+
+    /**
+     * 内存仓储：接口层不需要真库
+     */
+    static class InMemoryScriptRepository implements com.codingapi.script.repository.ScriptKeyRefRepository {
+
+        private final Map<String, String> rows = new LinkedHashMap<>();
+
+        @Override
+        public void save(String metaType, com.codingapi.script.domain.ScriptKeyRef ref) {
+            this.rows.put(ref.key(), ref.content());
+        }
+
+        @Override
+        public com.codingapi.script.domain.ScriptKeyRef getByKey(String key) {
+            String content = this.rows.get(key);
+            return content == null ? null : com.codingapi.script.domain.ScriptKeyRef.of(key, content);
+        }
+
+        @Override
+        public void delete(String key) {
+            this.rows.remove(key);
+        }
+    }
+}

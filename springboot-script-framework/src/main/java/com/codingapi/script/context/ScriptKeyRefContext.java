@@ -55,17 +55,31 @@ public class ScriptKeyRefContext {
      * @param ref      脚本引用
      */
     public void persist(String metaType, ScriptKeyRef ref) {
+        save(metaType, ref);
+    }
+
+    /**
+     * 保存脚本并返回（新建时 key 已回填到返回对象上）。
+     * <p>
+     * 编辑器保存走这条路：没有 key 就新建一个，有 key 就覆盖正文。
+     *
+     * @param metaType 元信息类型，可为 null
+     * @param ref      脚本引用
+     * @return 保存后的脚本引用（key 非空），入参为 null 时返回 null
+     */
+    public ScriptKeyRef save(String metaType, ScriptKeyRef ref) {
         if (ref == null) {
-            return;
+            return null;
         }
         if (ref.isNew()) {
             ref.bindKey(ScriptKeyGeneratorContext.getInstance().generate(metaType));
             repository().save(metaType, ref);
             log.debug("脚本新建完成, metaType:{}, key:{}", metaType, ref.key());
-            return;
+            return ref;
         }
         repository().save(metaType, ref);
         log.debug("脚本覆盖完成, metaType:{}, key:{}", metaType, ref.key());
+        return ref;
     }
 
     /**

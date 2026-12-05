@@ -3,14 +3,9 @@ package com.codingapi.script.context;
 import com.codingapi.script.domain.ScriptMetadata;
 import com.codingapi.script.repository.ScriptMetadataRepository;
 import lombok.Getter;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -20,9 +15,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * 于是「没有业务对象就没有元数据」；现在元数据以 type 为主键，
  * 编辑器、执行器、脚本列表都能在没有任何脚本实例的情况下取到类型约束。
  */
+@Slf4j
 public class ScriptMetadataContext {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptMetadataContext.class);
 
     @Getter
     private final static ScriptMetadataContext instance = new ScriptMetadataContext();

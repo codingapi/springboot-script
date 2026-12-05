@@ -3,10 +3,12 @@ package com.codingapi.script.metadata;
 import com.codingapi.script.annotation.GroovyScript;
 import com.codingapi.script.annotation.ScriptType;
 import com.codingapi.script.autoconfigure.ScriptProperties;
+import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.domain.ScriptMetadata;
 import com.codingapi.script.repository.ScriptMetadataRepository;
 import com.codingapi.script.metadata.ScriptDeclarationScanner;
+import com.codingapi.script.scanner.GroovyMetadataScanner;
 import com.codingapi.script.scanner.ScriptMetadataScanner;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.metamodel.EntityType;
@@ -79,6 +81,7 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
                         + ", 已由 " + previous + " 声明, 当前 " + candidate.getName());
             }
             context.save(metadata);
+            GroovyMetadataContext.getInstance().register(metadata.getType(), GroovyMetadataScanner.scan(candidate));
             log.info("脚本元数据注册完成, type:{}, method:{}, 声明类:{}",
                     metadata.getType(), metadata.getMethod(), candidate.getName());
         }
