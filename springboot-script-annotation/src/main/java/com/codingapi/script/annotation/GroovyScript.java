@@ -13,6 +13,6 @@ public @interface GroovyScript {
     /**
      * 元信息类型
      */
-    String type();
+    String type() default "groovy";
 
 }
