@@ -2,7 +2,6 @@ package com.codingapi.script.convert;
 
 import com.codingapi.script.domain.Order;
 import com.codingapi.script.entity.OrderEntity;
-import com.codingapi.script.parser.ScriptKeyRefParser;
 
 public class OrderConvertor {
 
@@ -13,7 +12,8 @@ public class OrderConvertor {
         Order order = new Order();
         order.setId(entity.getId());
         order.setName(entity.getName());
-        order.setScript(entity.getScript().getContent());
+        // 直接搬运：key 随对象一起回到领域，不再丢弃
+        order.setScript(entity.getScript());
         return order;
     }
 
@@ -24,7 +24,7 @@ public class OrderConvertor {
         OrderEntity entity = new OrderEntity();
         entity.setId(order.getId());
         entity.setName(order.getName());
-        entity.setScript(ScriptKeyRefParser.parser("script", order));
+        entity.setScript(order.getScript());
         return entity;
     }
 }
