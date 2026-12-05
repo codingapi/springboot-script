@@ -1,5 +1,6 @@
 package com.codingapi.script.e2e;
 
+import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.convert.ScriptKeyRefConverter;
 import com.codingapi.script.domain.Order;
 import com.codingapi.script.domain.ScriptKeyRef;
@@ -120,7 +121,8 @@ public class ScriptKeyRefLifecycleTest {
         orderRepository.save(order);
         String key = order.getScript().key();
 
-        jdbcTemplate.update("delete from t_script_key where id = ?", key);
+        // 用框架的删除而不是裸 SQL：裸改库不会触发缓存失效，读到旧正文属于缓存语义而非缺陷
+        ScriptKeyRefContext.getInstance().delete(key);
 
         Order loaded = orderRepository.getById(order.getId());
         Assertions.assertEquals(key, loaded.getScript().key(), "key 失效仍应保留，避免保存时再生成新 key");

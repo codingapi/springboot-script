@@ -88,8 +88,9 @@ public class ScriptAutoConfiguration {
 
     @Bean
     public ScriptContextRegistrar scriptContextRegistrar(ScriptKeyRefRepository scriptKeyRefRepository,
-                                                         ScriptMetadataRepository scriptMetadataRepository) {
-        return new ScriptContextRegistrar(scriptKeyRefRepository, scriptMetadataRepository);
+                                                         ScriptMetadataRepository scriptMetadataRepository,
+                                                         ScriptProperties scriptProperties) {
+        return new ScriptContextRegistrar(scriptKeyRefRepository, scriptMetadataRepository, scriptProperties);
     }
 
     @Bean
@@ -114,15 +115,20 @@ public class ScriptAutoConfiguration {
 
         private final ScriptMetadataRepository scriptMetadataRepository;
 
+        private final ScriptProperties scriptProperties;
+
         public ScriptContextRegistrar(ScriptKeyRefRepository scriptKeyRefRepository,
-                                      ScriptMetadataRepository scriptMetadataRepository) {
+                                      ScriptMetadataRepository scriptMetadataRepository,
+                                      ScriptProperties scriptProperties) {
             this.scriptKeyRefRepository = scriptKeyRefRepository;
             this.scriptMetadataRepository = scriptMetadataRepository;
+            this.scriptProperties = scriptProperties;
         }
 
         @Override
         public void afterPropertiesSet() {
             ScriptKeyRefContext.getInstance().register(this.scriptKeyRefRepository);
+            ScriptKeyRefContext.getInstance().setCacheSize(this.scriptProperties.getCacheSize());
             ScriptMetadataContext.getInstance().register(this.scriptMetadataRepository);
         }
     }

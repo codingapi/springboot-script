@@ -1,11 +1,16 @@
 package com.codingapi.script.context;
 
+import com.codingapi.script.cache.ScriptCacheSynchronizer;
+import com.codingapi.script.cache.ScriptContentCache;
 import com.codingapi.script.domain.ScriptKeyRef;
 import com.codingapi.script.repository.ScriptKeyRefRepository;
 import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import lombok.Getter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * 脚本数据上下文：key 生命周期的唯一权威。
@@ -30,11 +35,68 @@ public class ScriptKeyRefContext {
 
     private ScriptKeyRefRepository scriptKeyRefRepository;
 
+    /**
+     * 正文缓存：读路径本来就要取正文，命中即省一次查询
+     */
+    private final ScriptContentCache cache = new ScriptContentCache(ScriptContentCache.DEFAULT_MAX_SIZE);
+
+    /**
+     * 跨实例失效广播（单实例部署可以不注册）
+     */
+    private final List<ScriptCacheSynchronizer> synchronizers = new CopyOnWriteArrayList<>();
+
     private ScriptKeyRefContext() {
     }
 
     public void register(ScriptKeyRefRepository scriptKeyRefRepository) {
         this.scriptKeyRefRepository = scriptKeyRefRepository;
+    }
+
+    /**
+     * 注册跨实例失效广播
+     *
+     * @param synchronizer 广播实现
+     */
+    public void registerSynchronizer(ScriptCacheSynchronizer synchronizer) {
+        if (synchronizer != null) {
+            this.synchronizers.add(synchronizer);
+        }
+    }
+
+    /**
+     * 调整缓存容量（<=0 使用默认值）
+     *
+     * @param maxSize 最大条目数
+     */
+    public void setCacheSize(int maxSize) {
+        this.cache.resize(maxSize);
+    }
+
+    /**
+     * 当前缓存条目数
+     *
+     * @return 条目数
+     */
+    public int cacheSize() {
+        return this.cache.size();
+    }
+
+    /**
+     * 失效某个 key 的正文缓存。
+     * <p>
+     * 两个来源：本实例写入后自失效；其它实例通过 {@link ScriptCacheSynchronizer} 通知后调用。
+     *
+     * @param key 脚本 key
+     */
+    public void invalidate(String key) {
+        this.cache.evict(key);
+    }
+
+    /**
+     * 清空正文缓存
+     */
+    public void clearCache() {
+        this.cache.clear();
     }
 
     /**
@@ -74,10 +136,12 @@ public class ScriptKeyRefContext {
         if (ref.isNew()) {
             ref.bindKey(ScriptKeyGeneratorContext.getInstance().generate(metaType));
             repository().save(metaType, ref);
+            evictAndBroadcast(ref.key());
             log.debug("脚本新建完成, metaType:{}, key:{}", metaType, ref.key());
             return ref;
         }
         repository().save(metaType, ref);
+        evictAndBroadcast(ref.key());
         log.debug("脚本覆盖完成, metaType:{}, key:{}", metaType, ref.key());
         return ref;
     }
@@ -103,10 +167,16 @@ public class ScriptKeyRefContext {
         if (key == null) {
             return null;
         }
+        ScriptKeyRef cached = this.cache.get(key);
+        if (cached != null) {
+            return cached;
+        }
         ScriptKeyRef ref = repository().getByKey(key);
         if (ref == null) {
             log.warn("脚本不存在,已降级为空正文, key:{}", key);
+            return null;
         }
+        this.cache.put(ref);
         return ref;
     }
 
@@ -120,6 +190,7 @@ public class ScriptKeyRefContext {
             return;
         }
         repository().delete(key);
+        evictAndBroadcast(key);
         log.debug("脚本删除完成, key:{}", key);
     }
 
@@ -131,6 +202,24 @@ public class ScriptKeyRefContext {
      */
     public boolean holdsScript(Object target) {
         return target != null && ScriptRefFieldScanner.hasScriptField(target.getClass());
+    }
+
+    /**
+     * 写入/删除后：本地缓存立即失效，并广播给其它实例。
+     * <p>
+     * 刻意不「写缓存」而是「失效缓存」：写操作发生在事务提交前，
+     * 若事务回滚，写进缓存的内容就成了库里不存在的脏数据；
+     * 失效最多多一次库查询，不会返回错误内容。
+     */
+    private void evictAndBroadcast(String key) {
+        this.cache.evict(key);
+        for (ScriptCacheSynchronizer synchronizer : this.synchronizers) {
+            try {
+                synchronizer.publish(key);
+            } catch (RuntimeException e) {
+                log.warn("脚本缓存失效广播失败, key:{}, 其它实例可能读到旧正文", key, e);
+            }
+        }
     }
 
     private ScriptKeyRefRepository repository() {

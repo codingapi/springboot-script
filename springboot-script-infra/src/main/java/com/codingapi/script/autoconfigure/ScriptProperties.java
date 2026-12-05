@@ -29,4 +29,9 @@ public class ScriptProperties {
      */
     private List<String> metadataScanPackages = new ArrayList<>();
 
+    /**
+     * 脚本正文 LRU 缓存条目上限，<=0 使用默认值 1000
+     */
+    private int cacheSize = 1000;
+
 }
