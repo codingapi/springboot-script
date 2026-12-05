@@ -2,6 +2,7 @@ package com.codingapi.script.autoconfigure;
 
 import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.context.ScriptMetadataContext;
+import com.codingapi.script.executor.ScriptExecutor;
 import com.codingapi.script.listener.ScriptEntityInterceptor;
 import com.codingapi.script.metadata.ScriptMetadataRegistrar;
 import com.codingapi.script.repository.ScriptKeyRefRepository;
@@ -65,6 +66,12 @@ public class ScriptAutoConfiguration {
     @ConditionalOnMissingBean
     public ScriptMetadataRepository scriptMetadataRepository(JdbcOperations jdbcOperations) {
         return new ScriptMetadataRepositoryImpl(jdbcOperations);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ScriptExecutor scriptExecutor() {
+        return new ScriptExecutor();
     }
 
     @Bean
