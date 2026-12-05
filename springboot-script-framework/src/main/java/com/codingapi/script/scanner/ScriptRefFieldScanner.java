@@ -177,8 +177,7 @@ public final class ScriptRefFieldScanner {
                 }
                 if (field.getType() == ScriptKeyRef.class) {
                     if (value != null && this.visitedRefs.add(value)) {
-                        this.result.add(new ScriptRefField(field,
-                                annotation == null ? null : annotation.type(), (ScriptKeyRef) value));
+                        this.result.add(new ScriptRefField(field, metaType(annotation), (ScriptKeyRef) value));
                     }
                     return;
                 }
@@ -191,6 +190,16 @@ public final class ScriptRefFieldScanner {
         private boolean skipField(Field field) {
             int modifiers = field.getModifiers();
             return Modifier.isStatic(modifiers) || Modifier.isTransient(modifiers) || field.isSynthetic();
+        }
+
+        /**
+         * 注解上的元数据类型，未注解或留空都视为不关联元数据
+         */
+        private String metaType(GroovyScript annotation) {
+            if (annotation == null || annotation.type().isBlank()) {
+                return null;
+            }
+            return annotation.type();
         }
 
         /**
