@@ -25,8 +25,9 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@v5
 
+      # v5 起用 Node 24 跑 action 自身（v4 已经在报 Node 20 弃用警告）
       - name: Set up Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
