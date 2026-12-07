@@ -153,8 +153,8 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
 
 | 项 | 现状 | 建议 |
 |---|---|---|
-| `ScriptKeyRefConverter` 在 framework | framework 依赖 `jakarta.persistence`（从 starter 传递） | 下沉到 infra，framework 只留纯值对象与 SPI |
-| annotation 模块并非零依赖 | 父 pom 的 `<dependencies>` 会注入 `spring-boot-starter`、`springboot-starter` | 把公共依赖下沉到各模块，annotation 显式声明零依赖并用 enforcer 守住 |
+| `ScriptKeyRefConverter` 在 framework | framework 依赖 `jakarta.persistence-api`（`optional`，不传递） | 下沉到 infra，framework 只留纯值对象与 SPI |
+| annotation 模块依赖 | **已收敛**：父 pom 不再注入依赖，annotation 只声明 `lombok:provided` | 保持；如需防回归可加 enforcer `bannedDependencies` |
 | 批量删除 | `deleteAllInBatch` / JPQL 批量删除不触发拦截器，CONTENT 脚本残留 | 补巡检 SQL（README 已给），或提供显式批量清理接口 |
 | 共享 key | CONTENT 语义下删一个聚合会删掉共享脚本 | 文档已声明「共享请用 KEY 模式」，未做引用计数 |
 | 草稿 | 编辑器保存即正式写入 | 如需草稿，可加 `draft:` 命名空间，不落正式表 |

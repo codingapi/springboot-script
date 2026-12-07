@@ -304,9 +304,10 @@ KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框
 4. **拦截器是全局单例**：应用自己配了 `hibernate.session_factory.interceptor` 时会被替换并打 WARN，
    需要共存请写委托组合器。
 
-5. **分层待收敛**：`springboot-script-framework` 仍保留 `ScriptKeyRefConverter`（依赖 `jakarta.persistence`），
-   建议后续下沉到 infra；`springboot-script-annotation` 继承了父 pom 的公共依赖，
-   并非严格零依赖，后续可把父 pom 的 `<dependencies>` 下沉到各模块。
+5. **分层待收敛**：`springboot-script-framework` 仍保留 `ScriptKeyRefConverter`（依赖 `jakarta.persistence`，
+   已声明为 `optional`，不会传递给使用方），建议后续下沉到 infra。
+   `springboot-script-annotation` 已经是严格零运行时依赖（只有 `lombok:provided`），
+   父 pom 不再向子模块注入任何依赖，各模块按分层职责显式声明。
 
 ## 十、测试
 

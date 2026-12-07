@@ -17,4 +17,17 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
+    <!--
+        注解模块必须保持"零运行时依赖"：业务代码会直接引用这里，
+        任何传递依赖都会污染使用方的 classpath。
+        lombok 仅编译期生效（provided 不参与传递）。
+    -->
+    <dependencies>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
 </project>

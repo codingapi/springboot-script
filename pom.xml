@@ -31,40 +31,18 @@
         <maven.gpg.plugin>3.1.0</maven.gpg.plugin>
     </properties>
 
-    <dependencies>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>com.codingapi.springboot</groupId>
-            <artifactId>springboot-starter</artifactId>
-            <version>17.3.4</version>
-        </dependency>
-
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-configuration-processor</artifactId>
-            <optional>true</optional>
-        </dependency>
-
-        <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <optional>true</optional>
-        </dependency>
-
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-test</artifactId>
-            <scope>test</scope>
-        </dependency>
-
-    </dependencies>
+    <!--
+        父 pom 不向子模块注入任何运行时依赖：
+        每个模块按自己的分层职责显式声明，annotation 因此保持零依赖。
+    -->
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>com.codingapi.springboot</groupId>
+                <artifactId>springboot-starter</artifactId>
+                <version>17.3.4</version>
+            </dependency>
             <dependency>
                 <groupId>com.codingapi.script</groupId>
                 <artifactId>springboot-script-annotation</artifactId>
