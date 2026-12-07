@@ -446,6 +446,13 @@ Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 | 写 | 拦截器在 `onSave` / `onFlushDirty` 里改写 `state[i] = key`，并写脚本行 | state 允许被拦截器改写，INSERT / UPDATE 用的就是这个数组；实测列里确实落的是 key |
 | 历史 key | `ScriptRowAccessor` 按主键回查：`select <脚本列> from <业务表> where <主键> = ?` | 列里那句 key 是唯一权威来源；Hibernate 元数据负责解析表名/列名，命名策略与 `@Column` 都已处理过 |
 
+**为什么不用 `Joinable` / `OuterJoinLoadable`**：这两个旧 persister 接口上的 `getTableName()` /
+`getPropertyColumnNames(String)` 是取表名、列名最顺手的入口，但 Hibernate 7 已把它们并进
+`EntityPersister`（`OuterJoinLoadable` 直接删除），指向它们的强制转型会在升级时编译失败。
+改用映射元模型里三个跨版本稳定的入口：`getMappedTableDetails().getTableName()`、
+`findAttributeMapping(属性)` 得到的 `BasicValuedModelPart#getSelectableName()`、
+`getIdentifierColumnNames()` —— 同一段实现在 6.5.3 与 7.4.5 的 jar 上分别实测编译通过。
+
 **为什么不用 owner 映射表**：看起来更「正规」，但有一个绕不过去的时序问题 ——
 自增主键（IDENTITY）在 `onSave` 阶段还是 `null`，映射行没法在插入时写；
 要补就得挂 `postFlush` 再回读主键，等于「为了省一次 select，换来一条延迟写入 + 一个窗口期」。
