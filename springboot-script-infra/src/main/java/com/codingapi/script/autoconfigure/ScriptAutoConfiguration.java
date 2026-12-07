@@ -14,9 +14,8 @@ import com.codingapi.script.strategy.GroovyMetadataGenerateStrategy;
 import com.codingapi.script.strategy.GroovyTypeFixStrategy;
 import com.codingapi.script.strategy.ScriptTypeMapping;
 import jakarta.persistence.EntityManagerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.hibernate.cfg.SessionEventSettings;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -47,13 +46,12 @@ import javax.sql.DataSource;
  * 拦截器默认开启；{@code codingapi.script.entity-interceptor=false} 可关闭，
  * 关闭后仍可用 {@code ScriptRepositorySupport} 或 {@code ScriptKeyRefContext} 手工控制时机。
  */
+@Slf4j
 @AutoConfiguration(after = {JdbcTemplateAutoConfiguration.class, HibernateJpaAutoConfiguration.class})
 @ConditionalOnClass(name = "org.hibernate.SessionFactory")
 @ConditionalOnBean({DataSource.class})
 @EnableConfigurationProperties(ScriptProperties.class)
 public class ScriptAutoConfiguration {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptAutoConfiguration.class);
 
     /**
      * 会话级拦截器配置键

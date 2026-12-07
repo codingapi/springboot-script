@@ -2,8 +2,7 @@ package com.codingapi.script.convert;
 
 import com.codingapi.script.domain.ScriptMetadata;
 import com.codingapi.script.entity.ScriptMetadataEntity;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -14,9 +13,8 @@ import java.util.Map;
  * 绑定数据与请求参数是 {@code Map<String, Class<?>>}，落库用 {@code 名称=类全名;名称=类全名}
  * 的扁平格式：不引入 JSON 依赖、肉眼可读、diff 友好。类名里不会出现 {@code =} 与 {@code ;}。
  */
+@Slf4j
 public class ScriptMetadataConvertor {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptMetadataConvertor.class);
 
     private static final String ENTRY_SEPARATOR = ";";
 

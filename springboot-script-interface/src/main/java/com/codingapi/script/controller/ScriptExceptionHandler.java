@@ -1,6 +1,7 @@
 package com.codingapi.script.controller;
 
 import com.codingapi.springboot.framework.dto.response.Response;
+import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -27,9 +28,8 @@ import org.springframework.web.server.ResponseStatusException;
         ScriptMetadataController.class,
         GroovyScriptCompatController.class
 })
+@Slf4j
 public class ScriptExceptionHandler {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptExceptionHandler.class);
 
     /**
      * 业务校验类异常：元数据缺失、正文为空、参数不合法

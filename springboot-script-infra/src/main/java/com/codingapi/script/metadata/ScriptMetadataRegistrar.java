@@ -8,14 +8,12 @@ import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.domain.ScriptMetadata;
 import com.codingapi.script.repository.ScriptMetadataRepository;
-import com.codingapi.script.metadata.ScriptDeclarationScanner;
 import com.codingapi.script.scanner.GroovyMetadataScanner;
-import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import com.codingapi.script.scanner.ScriptMetadataScanner;
+import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.metamodel.EntityType;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.ApplicationArguments;
@@ -24,13 +22,7 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.util.ReflectionUtils;
 
 import java.lang.reflect.Modifier;
-import java.util.Collection;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
+import java.util.*;
 
 /**
  * 启动时注册脚本元数据。
@@ -43,9 +35,8 @@ import java.util.TreeSet;
  *     —— 拼错 type 时在启动阶段就暴露，而不是等到线上执行脚本才拿到空方法名。</li>
  * </ol>
  */
+@Slf4j
 public class ScriptMetadataRegistrar implements ApplicationRunner {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptMetadataRegistrar.class);
 
     private final ApplicationContext applicationContext;
 

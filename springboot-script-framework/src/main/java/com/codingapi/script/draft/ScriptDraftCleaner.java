@@ -1,8 +1,7 @@
 package com.codingapi.script.draft;
 
 import com.codingapi.script.context.ScriptKeyRefContext;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -26,9 +25,8 @@ import java.util.concurrent.TimeUnit;
  * 不依赖 Spring，方便在非 Spring 环境手工 new 出来用；Spring Boot 场景由
  * {@code ScriptAutoConfiguration} 按 {@code codingapi.script.draft.*} 装配。
  */
+@Slf4j
 public class ScriptDraftCleaner {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptDraftCleaner.class);
 
     private final ScriptKeyRefContext context;
 
