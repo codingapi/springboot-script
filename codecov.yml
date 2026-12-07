@@ -6,7 +6,7 @@
 #
 # 注意口径差异：Codecov 的行覆盖率把「部分覆盖（partial）」的行算作未覆盖，
 # jacoco 只要该行有任一指令执行就算覆盖。所以同一份报告两边数字不同 ——
-# 当前 jacoco 聚合 行 82.8% / 分支 66.0%，Codecov 报 70.96%（差异来自 partial 行）。
+# 当前 jacoco 聚合 行 85.8% / 分支 71.9%，Codecov 报 74.83%（差异来自 partial 行）。
 # 门槛按 Codecov 的口径设，否则会天天红。
 coverage:
   status:
