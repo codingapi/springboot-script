@@ -126,12 +126,12 @@ public class OrderScriptMetadataProvider implements ScriptMetadataProvider {
 }
 ```
 
-启动时由 `ScriptMetadataRegistrar` 收集（`ApplicationRunner`），登记进 `ScriptMetadataContext`（**纯内存，不落库**），
-同时用 `GroovyMetadataScanner` 生成编辑器 schema。同一个 `type` 被两个 provider 定义会直接启动失败。
+启动时由 `ScriptMetadataRegistrar` 收集（`ApplicationRunner`），登记进 `ScriptMetadataContext`（**纯内存，不落库**）。
+同一个 `type` 被两个 provider 定义会直接启动失败。
 
-**为什么不落库**：元数据由代码显式定义，代码即唯一事实来源。落库换不来内存收益（真正占内存的 schema 本就不落库），
-却会引入「删除不同步」—— 类型从 provider 里删掉后，库里的残留行会让 `getByType` 回源出过期元数据、
-让启动期引用校验被绕过。多一份副本就多一处漂移。
+**为什么不落库**：元数据由代码显式定义，代码即唯一事实来源。落库换不来内存收益（元数据本身只持有 `Class` 引用，
+类元信息已在 JVM 里），却会引入「删除不同步」—— 类型从 provider 里删掉后，库里的残留行会让 `getByType`
+回源出过期元数据、让启动期引用校验被绕过。多一份副本就多一处漂移。
 
 **schema 怎么来**：`binds` / `requests` / `returnType` 里的 `Class` 会被反射展开，字段与函数仍由注解标注：
 
@@ -144,17 +144,25 @@ public class OrderScriptMetadataProvider implements ScriptMetadataProvider {
 展开规则：深度上限 3 层、环形引用按类型去重；JDK 类型（含 `Map` / `List` / `Set` 等容器）不展开内部结构 ——
 容器只表达「形状确定、key 运行时定」，不假装知道 key 列表。
 
-运行期还能改已生成的元数据（不重扫、不落库）：
+**schema 不常驻，按需现算**：schema 是元数据的派生物，只在编辑期被读取、运行时完全不用，
+而它的来源（`Class`）本来就在 JVM 里。所以框架不保存 schema —— 每次请求
+`GET /api/script/metadata/{type}/schema` 时由 `ScriptMetadataContext#schema(type)` 反射展开一次，
+序列化完即可回收（实测热态约 14 µs/次）。常驻的只有 `ScriptMetadata` 本身。
+
+运行期仍然可以改：
 
 ```java
-// schema 层：追加 binds / requests / types
-GroovyMetadataContext.getInstance().extend("order", schema -> schema.addBind(field));
-
-// 执行层：改方法名、返回类型、绑定对象
+// 执行层：改方法名、返回类型、绑定对象 —— schema 从元数据现算，会自动跟随
 ScriptMetadataContext.getInstance().extend("order", metadata -> metadata.setMethod("executeV2"));
+
+// schema 层：追加反射拿不到的信息（租户自定义字段、配置中心下发的类型）
+// 以补丁形式登记，每次构建 schema 后重放
+ScriptMetadataContext.getInstance().extendSchema("order", schema -> schema.addBind(field));
 ```
 
-两层要一起改：只改 schema 不改执行元数据，会出现「编辑器能选到字段、执行时没注入」的裂缝。
+`extend` 改元数据后不需要再手动同步 schema —— schema 每次都从当前元数据现算，不会出现
+「编辑器能选到字段、执行时没注入」的裂缝。`extendSchema` 只用于反射看不到的字段，补丁只存动作、不存 schema 本身。
+两者都只在内存生效，应用重启后由 `ScriptMetadataProvider` 与业务代码重新注入。
 
 ### 4. 业务对象与实体
 
@@ -706,7 +714,8 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 覆盖范围：
 
 - framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、缓存失效、
-  运行期 `extend`、`GroovyMetadataScanner.scan(ScriptMetadata)` 的注解字段展开
+  运行期 `extend` / `extendSchema`、`ScriptMetadataContext#schema` 的按需构建（每次现算、补丁重放）、
+  `GroovyMetadataScanner.scan(ScriptMetadata)` 的注解字段展开
   （只收标注字段 / 嵌套展开 / 容器只给形状 / 环形去重 / JDK 类型不展开）；
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
   草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、
