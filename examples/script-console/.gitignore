@@ -1,0 +1,7 @@
+node_modules/
+*.local
+
+# dist 是构建产物，但**要入库**：
+# 1) 保证 mvn -o（离线）也能打包出带界面的示例；
+# 2) CI 的 frontend job 会比对「重新构建后 dist 是否有 diff」，产物过期就失败。
+!dist/
