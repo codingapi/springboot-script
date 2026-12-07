@@ -101,7 +101,8 @@ public class ScriptAutoConfiguration {
                                                            ScriptProperties scriptProperties,
                                                            ObjectProvider<EntityManagerFactory> entityManagerFactory) {
         return new ScriptMetadataRegistrar(applicationContext, scriptMetadataRepository,
-                scriptProperties, entityManagerFactory);
+                scriptProperties.isMetadataStrict(), scriptProperties.getMetadataScanPackages(),
+                entityManagerFactory);
     }
 
     @Bean

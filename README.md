@@ -31,9 +31,17 @@
 |---|---|---|
 | `springboot-script-annotation` | 注解与编辑器 schema 模型 | 业务代码基本只需要用到这里的注解 |
 | `springboot-script-framework` | 值对象、扫描器、上下文、执行器、缓存 | 不依赖 Spring Boot 自动装配，纯能力 |
-| `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、自动装配 | 持久化与生命周期挂载 |
+| `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、元数据注册器 | 持久化与生命周期挂载，不参与装配 |
 | `springboot-script-interface` | REST 接口（元数据、正文读写、校验、试运行） | 仅 Web 应用生效，可关闭 |
-| `springboot-script-starter` | 聚合上面四个模块 | 业务引入这一个即可 |
+| `springboot-script-starter` | **全部自动装配**：`@AutoConfiguration`、`@ConfigurationProperties`、`AutoConfiguration.imports` | 业务引入这一个即可 |
+
+**装配只在 starter**：`infra` 与 `interface` 只提供能力（Bean 的**实现**），不提供
+`@AutoConfiguration`、`@ConfigurationProperties` 和 `META-INF/spring/...imports`。
+这样依赖方向永远是 `starter → infra/interface → framework → annotation` 单向，
+「引入哪个模块就自动生效」这类隐式行为不会出现在能力模块里；
+需要单独用 `infra`（不用 starter）时，显式 `@Import` 或自己声明 Bean 即可。
+配套地，`ScriptMetadataRegistrar` 只接收 `metadataStrict` / `scanPackages` 两个基本参数，
+不反向依赖 starter 里的配置类 —— 否则会形成 `starter → infra → starter` 的环。
 
 ## 三、快速开始
 
@@ -711,6 +719,8 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    已声明为 `optional`，不会传递给使用方），建议后续下沉到 infra。
    `springboot-script-annotation` 已经是严格零运行时依赖（只有 `lombok:provided`），
    父 pom 不再向子模块注入任何依赖，各模块按分层职责显式声明。
+   装配全部集中在 `springboot-script-starter`，`infra` / `interface` 只提供实现；
+   单独引这两个模块不会自动装配，需要自己 `@Import(ScriptAutoConfiguration.class)` 或声明 Bean。
 
 7. **错误一律 HTTP 200**：这是为了兼容旧前端（它只读 `success`），代价是
    `curl`、网关重试、APM 的错误率统计这些按状态码判断的地方看不到脚本接口的失败。
@@ -728,7 +738,8 @@ mvn clean test
 - framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效、
   三种扩展策略（整体接管 / 类型映射 / 扫描后修正）与运行期 `extend`；
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
-  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、策略 Bean → 静态上下文的桥接；
+  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、策略 Bean → 静态上下文的桥接
+  （集成测试在 starter，因为它要验证的是「引入 starter 后自动装配是否成立」）；
 - interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射。
 

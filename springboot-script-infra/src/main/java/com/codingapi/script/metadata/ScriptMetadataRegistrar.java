@@ -3,7 +3,6 @@ package com.codingapi.script.metadata;
 import com.codingapi.script.annotation.GroovyScript;
 import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.annotation.ScriptType;
-import com.codingapi.script.autoconfigure.ScriptProperties;
 import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.domain.ScriptMetadata;
@@ -42,17 +41,30 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
 
     private final ScriptMetadataRepository scriptMetadataRepository;
 
-    private final ScriptProperties scriptProperties;
+    /**
+     * 元数据严格校验：引用了未注册的 type 时是否启动失败。
+     * <p>
+     * 只收基本类型，不依赖 {@code ScriptProperties} —— 配置类在 starter 模块，
+     * 本类在 infra 模块，直接引用会形成 starter → infra → starter 的环。
+     */
+    private final boolean metadataStrict;
+
+    /**
+     * 额外的声明类扫描包
+     */
+    private final List<String> metadataScanPackages;
 
     private final ObjectProvider<EntityManagerFactory> entityManagerFactoryProvider;
 
     public ScriptMetadataRegistrar(ApplicationContext applicationContext,
                                    ScriptMetadataRepository scriptMetadataRepository,
-                                   ScriptProperties scriptProperties,
+                                   boolean metadataStrict,
+                                   List<String> metadataScanPackages,
                                    ObjectProvider<EntityManagerFactory> entityManagerFactoryProvider) {
         this.applicationContext = applicationContext;
         this.scriptMetadataRepository = scriptMetadataRepository;
-        this.scriptProperties = scriptProperties;
+        this.metadataStrict = metadataStrict;
+        this.metadataScanPackages = metadataScanPackages == null ? List.of() : List.copyOf(metadataScanPackages);
         this.entityManagerFactoryProvider = entityManagerFactoryProvider;
     }
 
@@ -90,7 +102,7 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
         for (Object bean : beans) {
             candidates.add(AopUtils.getTargetClass(bean));
         }
-        List<String> packages = this.scriptProperties.getMetadataScanPackages();
+        List<String> packages = this.metadataScanPackages;
         candidates.addAll(ScriptDeclarationScanner.scan(packages));
         return candidates;
     }
@@ -144,7 +156,7 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
             return;
         }
         String message = "脚本元数据缺失, 以下字段引用了未注册的 type: " + String.join(", ", missing);
-        if (this.scriptProperties.isMetadataStrict()) {
+        if (this.metadataStrict) {
             throw new IllegalStateException(message + "。请补充 @ScriptType(type = ...) 声明, "
                     + "或关闭 codingapi.script.metadata-strict");
         }

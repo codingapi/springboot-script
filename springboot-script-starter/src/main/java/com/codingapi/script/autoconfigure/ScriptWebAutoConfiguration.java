@@ -20,7 +20,7 @@ import org.springframework.context.annotation.Bean;
  * 用显式 Bean 注册而不是包扫描，避免把框架内部的控制器变成「不可关闭」的隐式行为
  * （{@code codingapi.script.web.enable=false} 可整体关闭）。
  */
-@AutoConfiguration(afterName = "com.codingapi.script.autoconfigure.ScriptAutoConfiguration")
+@AutoConfiguration(after = ScriptAutoConfiguration.class)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @ConditionalOnClass(name = "org.springframework.web.servlet.DispatcherServlet")
 @ConditionalOnBean(ScriptExecutor.class)

@@ -17,6 +17,10 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
+    <!--
+        装配层：所有 AutoConfiguration、@ConfigurationProperties、AutoConfiguration.imports
+        都只在本模块，其它模块只提供能力，不参与装配。
+    -->
     <dependencies>
         <dependency>
             <groupId>com.codingapi.script</groupId>
@@ -33,6 +37,44 @@
         <dependency>
             <groupId>com.codingapi.script</groupId>
             <artifactId>springboot-script-interface</artifactId>
+        </dependency>
+
+        <!-- 自动装配本身需要：@AutoConfiguration、@ConditionalOn*、HibernatePropertiesCustomizer -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter</artifactId>
+        </dependency>
+
+        <!-- Web 装配类需要 ObjectMapper；非 web 应用不引 web，装配类靠条件注解跳过 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- 为 @ConfigurationProperties 生成 IDE 元数据 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- 集成测试跟着装配层走：验证「引入 starter 就能用」 -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

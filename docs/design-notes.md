@@ -275,7 +275,42 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
 **代价**：`ScriptTypeMapping` 与 `GroovyTypeFixStrategy` 都持有静态状态，测试之间需要 `clear()`；
 多实例部署时各实例各自注册，如果策略依赖外部配置，需要业务侧保证注入一致。
 
-## 12. 还没收敛的部分
+## 12. 装配只在 starter，能力模块不装配
+
+**问题**：最初 `ScriptAutoConfiguration` 在 infra、`ScriptWebAutoConfiguration` 在 interface，
+starter 只是四个模块的依赖集合。结果是「引了 infra 就自动装配」，装配逻辑散落，
+starter 这个本该是唯一入口的模块反而是空的。
+
+**现在的分工**：
+
+| 模块 | 内容 |
+|---|---|
+| starter | 全部 `@AutoConfiguration`、`ScriptProperties`、`AutoConfiguration.imports`、集成测试 |
+| infra | 实体、仓储、拦截器、元数据注册器（只提供实现） |
+| interface | 控制器、异常处理、VO（只提供实现） |
+
+依赖方向始终 `starter → infra/interface → framework → annotation`，没有环。
+
+**唯一的阻碍是 `ScriptProperties`**：它原来在 infra 的 `autoconfigure` 包，被
+`ScriptMetadataRegistrar` 直接依赖。搬到 starter 后，infra 再引用就形成
+`starter → infra → starter` 的环。解法是依赖倒置 —— 注册器只收解析好的参数：
+
+```java
+new ScriptMetadataRegistrar(ctx, repository,
+        props.isMetadataStrict(), props.getMetadataScanPackages(), entityManagerFactory);
+```
+
+registrar 因此只依赖 `boolean` 与 `List<String>`，配置类的形状变化传不进来。
+
+**测试跟着装配走**：infra 原有的集成测试（实体、仓储、E2E、声明类、策略桥接）整体搬到 starter。
+理由不是整齐，而是原路径已经跑不起来 —— 这些用例靠 `AutoConfiguration.imports` 才会装配，
+imports 移到 starter 后 infra 的测试类路径上根本没有它，而 infra 又不能依赖 starter（会成环）。
+搬过去反而让这批用例真正验证了「只引 starter 就能用」这个承诺。
+
+**代价**：单独引 infra（不用 starter）的人需要自己 `@Import(ScriptAutoConfiguration.class)`、
+自建 `ScriptProperties` 或直接 `new` 各组件；单独引 interface 同理。这是刻意的——不提供隐式生效。
+
+## 13. 还没收敛的部分
 
 | 项 | 现状 | 建议 |
 |---|---|---|
