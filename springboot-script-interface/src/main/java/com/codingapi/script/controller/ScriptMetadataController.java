@@ -1,6 +1,5 @@
 package com.codingapi.script.controller;
 
-import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.controller.pojo.ScriptMetadataVO;
 import com.codingapi.script.domain.ScriptMetadata;
@@ -61,13 +60,15 @@ public class ScriptMetadataController {
 
     /**
      * 按类型获取编辑器 schema（绑定对象字段、可调函数、参数说明）
+     * <p>
+     * schema 按需现算：元数据里只有 {@code Class} 引用，这里反射展开一次、序列化完即可回收。
      *
      * @param type 元数据类型
      * @return {@code data} 为编辑器 schema
      */
     @GetMapping("/{type}/schema")
     public Response schema(@PathVariable String type) {
-        GroovyMetadata metadata = GroovyMetadataContext.getInstance().getByType(type);
+        GroovyMetadata metadata = ScriptMetadataContext.getInstance().schema(type);
         if (metadata == null) {
             return Response.buildFailure(ScriptErrorCodes.METADATA_NULL, "脚本类型结构不存在:" + type);
         }

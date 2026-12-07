@@ -1,12 +1,10 @@
 package com.codingapi.script.controller;
 
-import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.controller.pojo.LegacyScriptCompileRequest;
 import com.codingapi.script.controller.pojo.LegacyScriptSaveRequest;
 import com.codingapi.script.domain.ScriptKeyRef;
-import com.codingapi.script.domain.ScriptMetadata;
 import com.codingapi.script.executor.ScriptExecutor;
 import com.codingapi.script.schema.GroovyMetadata;
 import com.codingapi.springboot.framework.dto.response.Response;
@@ -78,7 +76,7 @@ public class GroovyScriptCompatController {
      * 读取元数据
      * <p>
      * 旧框架的元数据挂在脚本对象上（{@code GroovyScript} 自带 method/returnType），
-     * 新框架把它拆到了 {@code @ScriptType} 声明类，因此这里要先由 key 反查 {@code meta_type}。
+     * 新框架把它拆到了独立的元数据里，因此这里要先由 key 反查 {@code meta_type}。
      * 返回结构保持旧的 {@code GroovyMetadata}（{@code mainMethod}/{@code returnType}/...），前端不用改。
      *
      * @param key 脚本 key
@@ -95,10 +93,7 @@ public class GroovyScriptCompatController {
             return Response.buildFailure(ScriptErrorCodes.METADATA_NULL,
                     "脚本未声明元数据类型(type)，请在字段上补充 @GroovyScript(type)");
         }
-        GroovyMetadata schema = GroovyMetadataContext.getInstance().getByType(type);
-        if (schema == null) {
-            schema = fallbackMetadata(type);
-        }
+        GroovyMetadata schema = ScriptMetadataContext.getInstance().schema(type);
         if (schema == null) {
             return Response.buildFailure(ScriptErrorCodes.METADATA_NULL, "脚本元数据不存在: " + type);
         }
@@ -131,18 +126,5 @@ public class GroovyScriptCompatController {
             return Response.buildFailure(ScriptErrorCodes.SCRIPT_NULL, "脚本对象不存在");
         }
         return Response.buildSuccess();
-    }
-
-    /**
-     * 没有编辑器 schema 时，退化成只带主函数与返回类型的元数据（与旧结构同形）
-     */
-    private GroovyMetadata fallbackMetadata(String type) {
-        ScriptMetadata metadata = ScriptMetadataContext.getInstance().getByType(type);
-        if (metadata == null) {
-            return null;
-        }
-        return new GroovyMetadata(metadata.getMethod(),
-                metadata.getReturnType() == null ? null : metadata.getReturnType().getSimpleName(),
-                metadata.getDescription());
     }
 }

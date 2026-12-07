@@ -2,18 +2,12 @@ package com.codingapi.script.metadata;
 
 import com.codingapi.script.annotation.GroovyScript;
 import com.codingapi.script.annotation.ScriptMode;
-import com.codingapi.script.annotation.ScriptType;
-import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.domain.ScriptMetadata;
-import com.codingapi.script.repository.ScriptMetadataRepository;
-import com.codingapi.script.scanner.GroovyMetadataScanner;
-import com.codingapi.script.scanner.ScriptMetadataScanner;
 import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.metamodel.EntityType;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -21,25 +15,30 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.util.ReflectionUtils;
 
 import java.lang.reflect.Modifier;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * 启动时注册脚本元数据。
  * <p>
- * 做三件事：
+ * 做两件事：
  * <ol>
- *     <li>收集 {@code @ScriptType} 声明类（Spring Bean + 配置的扫描包）；</li>
- *     <li>扫描成 {@link ScriptMetadata}，登记到 {@link ScriptMetadataContext} 并持久化（幂等覆盖）；</li>
+ *     <li>收集容器里所有 {@link ScriptMetadataProvider} 定义的元数据（同 type 重复直接失败），
+ *     登记到 {@link ScriptMetadataContext}（纯内存）；</li>
  *     <li>用 JPA 元模型反查所有 {@code @GroovyScript(type = ...)} 字段，校验引用的 type 是否真实存在
  *     —— 拼错 type 时在启动阶段就暴露，而不是等到线上执行脚本才拿到空方法名。</li>
  * </ol>
+ * 编辑器 schema 不在这里生成：它由 {@code ScriptMetadataContext#schema(String)} 按需现算，
+ * 启动期不需要为「编辑期才用」的数据付出常驻内存。
  */
 @Slf4j
 public class ScriptMetadataRegistrar implements ApplicationRunner {
 
     private final ApplicationContext applicationContext;
-
-    private final ScriptMetadataRepository scriptMetadataRepository;
 
     /**
      * 元数据严格校验：引用了未注册的 type 时是否启动失败。
@@ -49,62 +48,54 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
      */
     private final boolean metadataStrict;
 
-    /**
-     * 额外的声明类扫描包
-     */
-    private final List<String> metadataScanPackages;
-
     private final ObjectProvider<EntityManagerFactory> entityManagerFactoryProvider;
 
     public ScriptMetadataRegistrar(ApplicationContext applicationContext,
-                                   ScriptMetadataRepository scriptMetadataRepository,
                                    boolean metadataStrict,
-                                   List<String> metadataScanPackages,
                                    ObjectProvider<EntityManagerFactory> entityManagerFactoryProvider) {
         this.applicationContext = applicationContext;
-        this.scriptMetadataRepository = scriptMetadataRepository;
         this.metadataStrict = metadataStrict;
-        this.metadataScanPackages = metadataScanPackages == null ? List.of() : List.copyOf(metadataScanPackages);
         this.entityManagerFactoryProvider = entityManagerFactoryProvider;
     }
 
     @Override
     public void run(ApplicationArguments args) {
         ScriptMetadataContext context = ScriptMetadataContext.getInstance();
-        context.register(this.scriptMetadataRepository);
 
-        Map<String, String> declared = new LinkedHashMap<>();
-        for (Class<?> candidate : collectDeclarations()) {
-            if (!ScriptMetadataScanner.isDeclaration(candidate)) {
-                continue;
-            }
-            ScriptMetadata metadata = ScriptMetadataScanner.scan(candidate);
-            String previous = declared.putIfAbsent(metadata.getType(), candidate.getName());
-            if (previous != null) {
-                throw new IllegalStateException("脚本类型 type 重复声明: " + metadata.getType()
-                        + ", 已由 " + previous + " 声明, 当前 " + candidate.getName());
-            }
-            context.save(metadata);
-            GroovyMetadataContext.getInstance().register(metadata.getType(), GroovyMetadataScanner.scan(candidate));
-            log.info("脚本元数据注册完成, type:{}, method:{}, 声明类:{}",
-                    metadata.getType(), metadata.getMethod(), candidate.getName());
+        for (ScriptMetadata metadata : collectProvided()) {
+            context.register(metadata);
+            log.info("脚本元数据注册完成, type:{}, method:{}", metadata.getType(), metadata.getMethod());
         }
 
         validateEntityReferences(context);
     }
 
     /**
-     * 收集元数据声明类：容器内 Bean + 配置的扫描包
+     * 收集所有 provider 定义的元数据；同一个 type 被两个 provider 定义属于配置歧义，直接失败
      */
-    private Set<Class<?>> collectDeclarations() {
-        Set<Class<?>> candidates = new LinkedHashSet<>();
-        Collection<Object> beans = this.applicationContext.getBeansWithAnnotation(ScriptType.class).values();
-        for (Object bean : beans) {
-            candidates.add(AopUtils.getTargetClass(bean));
+    private List<ScriptMetadata> collectProvided() {
+        List<ScriptMetadata> provided = new ArrayList<>();
+        Map<String, String> owners = new LinkedHashMap<>();
+        for (ScriptMetadataProvider provider : this.applicationContext
+                .getBeansOfType(ScriptMetadataProvider.class).values()) {
+            List<ScriptMetadata> metadataList = provider.provide();
+            if (metadataList == null) {
+                continue;
+            }
+            for (ScriptMetadata metadata : metadataList) {
+                if (metadata == null || metadata.getType() == null || metadata.getType().isBlank()) {
+                    throw new IllegalStateException("ScriptMetadataProvider " + provider.getClass().getName()
+                            + " 返回了没有 type 的元数据");
+                }
+                String previous = owners.putIfAbsent(metadata.getType(), provider.getClass().getName());
+                if (previous != null) {
+                    throw new IllegalStateException("脚本类型 type 重复定义: " + metadata.getType()
+                            + ", 已由 " + previous + " 定义, 当前 " + provider.getClass().getName());
+                }
+                provided.add(metadata);
+            }
         }
-        List<String> packages = this.metadataScanPackages;
-        candidates.addAll(ScriptDeclarationScanner.scan(packages));
-        return candidates;
+        return provided;
     }
 
     /**
@@ -157,7 +148,7 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
         }
         String message = "脚本元数据缺失, 以下字段引用了未注册的 type: " + String.join(", ", missing);
         if (this.metadataStrict) {
-            throw new IllegalStateException(message + "。请补充 @ScriptType(type = ...) 声明, "
+            throw new IllegalStateException(message + "。请补充 ScriptMetadataProvider 定义, "
                     + "或关闭 codingapi.script.metadata-strict");
         }
         log.warn(message + "。这些字段的脚本仍可落库, 但无法获取元数据(方法名/出入参)");

@@ -9,8 +9,14 @@
 后果是「没建脚本就拿不到方法名」，业务对象想执行脚本必须先建一个脚本，而脚本建了业务对象没建，
 就留下永远没人用的孤儿行。
 
-**决策**：`ScriptMetadata` 以 `type` 为主键，由 `@ScriptType` 声明类在启动时产生。
+**决策**：`ScriptMetadata` 以 `type` 为主键。
 `@GroovyScript(type = "order")` 只是**引用**，缺 type 的脚本照样落库执行（整体运行）。
+
+> **后续变更（议题 [#6](https://github.com/codingapi/springboot-script/issues/6)）**：
+> 元数据原本由 `@ScriptType` 声明类在启动时扫描产生，现已改为由 `ScriptMetadataProvider` 显式定义，
+> 声明类扫描链（`ScriptMetadataScanner` / `ScriptDeclarationScanner` / `@ScriptType` / `@ScriptBind` /
+> `@ScriptRequest`）整体移除。本节「元数据必须能独立于脚本存在」的结论仍然成立，
+> 只是产生方式从「扫描」换成了「手动定义」。
 
 **收益**：
 
@@ -18,8 +24,12 @@
 - 一个脚本都没建时，前端编辑器也能拿到完整类型约束（`GET /api/script/metadata/{type}/schema`）；
 - 元数据集中在声明类，改方法名不用去改一堆脚本行。
 
-**代价**：多一张表、启动时多一次扫描。启动期用 JPA 元模型反查字段引用，
+**代价**：启动期用 JPA 元模型反查字段引用，
 type 拼错在启动阶段告警（`metadata-strict=true` 直接失败），不等到第一次执行。
+
+> **代价已变化**：元数据不再落库，也不再有启动扫描 —— 现在是 `ScriptMetadataProvider` 在代码里
+> 显式定义，`ScriptMetadataRegistrar` 启动时只做「收集 → 登记 → 校验字段引用」。
+> 也就是说元数据既不占表、也不占扫描开销，代价只剩「必须写代码、不能靠外部配置注入类型」。
 
 ## 2. key 必须跟着正文回读
 
@@ -191,7 +201,7 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
   不改 status，前端靠 `success` 判断。所以兼容层不能用 `ResponseStatusException`；
 - **`/save` 语义不变**：只改已存在脚本的正文、保存前编译校验。为此仓储多了一个
   `updateContent`（命中才改，不命中返回 false），而不是复用 upsert；
-- **`getMetadata` 要反查**：旧结构是脚本自带 method/returnType，新结构在 `@ScriptType` 声明类上，
+- **`getMetadata` 要反查**：旧结构是脚本自带 method/returnType，新结构在独立的元数据里，
   所以先取 `t_script_key.meta_type` 再查元数据；返回结构仍是旧的 `GroovyMetadata`。
 
 **收益**：前端可以「先换依赖、再换地址、最后换字段」，每一步都能独立验证。
@@ -233,7 +243,15 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
 不用全局 advice。否则使用方的业务接口抛 `IllegalArgumentException` 也会被翻成
 `script.execute.error`，属于污染别人的错误语义。
 
-## 11. 元数据动态扩展：保留旧 SPI，换掉入参
+## 11. 元数据动态扩展：保留旧 SPI，换掉入参（已推翻）
+
+> **本节结论已被议题 [#6](https://github.com/codingapi/springboot-script/issues/6) 推翻**：
+> 声明类扫描链移除后，「扫描过程」不复存在，三个扩展点（`GroovyMetadataGenerateStrategy` /
+> `ScriptTypeMapping` / `GroovyTypeFixStrategy`）与 `ScriptStrategyRegistrar` 一并删除。
+> 理由：手动定义元数据时业务方直接写目标类型与字段，不需要换类或补字段，三个扩展点失去对应物；
+> 且它们对容器类型（Map / List / Set）本就无能为力 —— `GroovyMetadataScanner.isSimple`
+> 把 `java.*` 一律终止，容器内部结构根本进不了 schema。
+> 现存能力统一收敛到 `ScriptMetadataProvider` + 运行期 `extend` / `extendSchema`（见第 15 节）。以下保留原文作为决策轨迹。
 
 **问题**：旧框架的 `strategy` 包提供三种动态扩展，新框架第一版只做了注解扫描，等于把这些能力丢了：
 
@@ -270,10 +288,15 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
 **运行期增量**：另加了 `GroovyMetadataContext#extend` / `ScriptMetadataContext#extend`，
 作用于「已生成的实例」而不是「扫描过程」，用于运行期才拿到的信息。
 两层要一起改：只改 schema 不改执行元数据，会出现「编辑器能选到字段、执行时没注入」的裂缝。
-`extend` 不触发持久化，外部来源的数据在应用启动时重新注入。
+`extend` 只在内存生效，外部来源的数据在应用启动时重新注入（元数据本就不落库）。
 
 **代价**：`ScriptTypeMapping` 与 `GroovyTypeFixStrategy` 都持有静态状态，测试之间需要 `clear()`；
 多实例部署时各实例各自注册，如果策略依赖外部配置，需要业务侧保证注入一致。
+
+**遗留缺口（未解决）**：`binds` / `requests` 的泛型参数在反射层被擦除，
+`Map<String, OrderLine>` 只会展开成 `Map`，元素类型拿不到。这与议题 #6 讨论的
+「容器只表达形状、key 运行时定」一致 —— 形状是诚实的，但元素类型提示确实缺失，
+需要泛型保留（`getGenericType()`）才能补上。
 
 ## 12. 装配只在 starter，能力模块不装配
 
@@ -326,11 +349,14 @@ imports 移到 starter 后 infra 的测试类路径上根本没有它，而 infr
 
 ## 13. 框架包注册：别把 「配扫描路径」 留给业务方
 
-**问题**：`ScriptKeyRefEntity` / `ScriptMetadataEntity` 在 `com.codingapi.script.entity`，
+**问题**：`ScriptKeyRefEntity` 在 `com.codingapi.script.entity`，
 而 Spring Boot 扫实体只扫 `@SpringBootApplication` 所在的包。两边不相交时：
 
-- 表不会被建（`ddl-auto` 只在持久化单元内的实体上生效）；
-- `ScriptMetadataRegistrar` 启动末尾读 `t_script_metadata` 做引用校验 → 直接启动失败。
+- 表不会被建（`ddl-auto` 只在持久化单元内的实体上生效）。
+
+> **后续变更**：元数据已不再落库，`ScriptMetadataEntity` / `t_script_metadata` / `ScriptMetadataRepository`
+> 整体移除（议题 [#6](https://github.com/codingapi/springboot-script/issues/6) 的延伸决策）。
+> 框架现在只有 `t_script_key` 一张表，元数据是纯内存的。
 
 用业务方视角实测（基包 `com.acme.demo`，不写任何扫描注解，`ddl-auto=create-drop`）：
 
@@ -379,7 +405,78 @@ public class ScriptJpaPackageRegistrar implements ImportBeanDefinitionRegistrar 
 Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 换掉的是「每个接入方都要抄一遍 `@EntityScan`，漏抄就在启动或首次写脚本时炸」。
 
-## 14. 还没收敛的部分
+## 14. 元数据彻底不落库（议题 #6 的最终收敛）
+
+前几轮的结论是「元数据落库 + 支持外部来源覆盖」，P0 收敛时先砍掉了外部来源，
+最后连落库一起去掉。理由是把它当成一个整体看：**代码已经是唯一事实来源，落库只是多一份会漂移的副本。**
+
+**决策**：
+
+| 项 | 结论 |
+|---|---|
+| 注册入口 | `ScriptMetadataProvider` 是唯一入口，`ScriptMetadataRegistrar` 启动时收集 |
+| 声明类扫描链 | 删除：`ScriptMetadataScanner` / `ScriptDeclarationScanner` / `@ScriptType` / `@ScriptBind` / `@ScriptRequest` |
+| 扫描期扩展点 | 删除：`GroovyMetadataGenerateStrategy` / `ScriptTypeMapping` / `GroovyTypeFixStrategy` / `ScriptStrategyRegistrar` |
+| 持久化 | 删除：`ScriptMetadataEntity` / `t_script_metadata` / `ScriptMetadataRepository` / `ScriptMetadataConvertor` |
+| 保留的反射 | `GroovyMetadataScanner.scan(ScriptMetadata)` —— 只负责把 `returnType` / `binds` / `requests` 里的 `Class` 展开成 schema，且按需调用（见第 15 节） |
+| 字段标注 | 仍是 `@ScriptField` / `@ScriptFunction` / `@ScriptParameter`，嵌套展开、深度 3、环形去重不变 |
+
+**为什么落库是净损失**：
+
+- 落库换不来内存收益 —— 元数据本身只持有 `Class` 引用，类元信息已在 JVM 里；占内存的 schema 是派生物，按需现算、不常驻；
+- 换来的却是「删除不同步」：类型从 provider 里删掉后，库里的残留行会让 `getByType` 回源出过期元数据，
+  也会让启动期的字段引用校验被绕过。启动时内存里已经全量载入，数据库那份只在「代码改了、库没同步」时生效，
+  而那正是它出错的场景；
+- 多一张表还意味着多一套迁移脚本与多一处 schema 漂移。
+
+**容器只表达形状**：`Map` / `List` / `Set` 与其他 JDK 类型一律不展开内部结构。
+配置期只需要提示「这里是个动态形状」，具体 key 只能运行时决定 —— 假装知道 key 列表反而会误导编辑器。
+代价是 `Map<String, OrderLine>` 的元素类型因泛型擦除拿不到，属于 P1，需要 `getGenericType()` 才能补。
+
+**运行期仍然可改**：`ScriptMetadataContext#extend` 改元数据，`extendSchema` 给 schema 追加反射拿不到的字段
+（详见第 15 节）。多实例部署时各实例各自注入。
+
+## 15. schema 不常驻：按需构建，删掉 `GroovyMetadataContext`
+
+**问题**：上一节把元数据的落库去掉了，但编辑器 schema（`GroovyMetadata`）仍然在启动时构建一次、
+常驻在 `GroovyMetadataContext` 里。回头看这个设计站不住：
+
+- **运行时零引用**。执行路径走 `ScriptMetadataContext.requireByType(type)` → `ScriptMetadata`，
+  `GroovyMetadata` 在整条执行链上一次都没出现。它的生产读点只有两个 HTTP 接口：
+  `GET /api/script/metadata/{type}/schema` 与旧接口 `getMetadata`。
+- **它是纯派生物**。`GroovyMetadata` 是 DTO，100% 由 `scan(ScriptMetadata)` 从 `Class` 反射得出，
+  没有任何外部输入 —— 也就是说它完全可以随时重算。
+- **来源已在内存里**。`ScriptMetadata` 持有的是 `Class` 引用，类元信息本来就在 JVM 中；
+  真正需要额外内存的是展开后的 schema，而它只在编辑期被读。
+
+**决策**：删除 `GroovyMetadataContext`，schema 改为按需构建 —— `ScriptMetadataContext#schema(type)`
+现场 `scan` 一次、用完即弃。
+
+**代价核算**（实测，4 个类型 / 33 个对象的中等 schema，嵌套到第 3 层）：
+
+| 项 | 数值 |
+|---|---|
+| 热态单次 `scan` | 13.6 µs |
+| 冷 `scan`（首次，含类加载与反射元数据初始化） | 19 ms，一次性 |
+| 单份 schema 常驻 | ≈2.3 KB |
+| 100 个 type 常驻 | ≈229 KB |
+
+schema 接口是编辑器打开时拉一次的低频调用，即使 1000 QPS 也只占单核约 1.4%。
+
+**`extend` 改成补丁重放**：原 `GroovyMetadataContext#extend` 改的是常驻实例，schema 不常驻后无处可改。
+但这个能力不能丢 —— 租户自定义字段、配置中心下发的类型**不在任何 `Class` 上**，反射永远看不到。
+于是改成 `ScriptMetadataContext#extendSchema(type, Consumer<GroovyMetadata>)`：只登记动作，
+`Map<String, List<Consumer<GroovyMetadata>>>`，每次 `schema(type)` 构建完重放。内存里只存 lambda。
+
+**顺带修掉一个裂缝**：原来 `ScriptMetadataContext#extend` 改了 `binds` / `method` 之后，
+常驻的 schema 不会跟着变，所以文档里专门写了一句「两层要一起改，否则会出现编辑器能选到字段、
+执行时却没注入的裂缝」—— 这是个易漏的坑。schema 改为从元数据现算后，这个坑自然消失。
+
+**遗留**：`ScriptMetadataContext` 因此同时承担执行元数据与 schema 补丁两件事。
+补丁本身很薄（只存 lambda），但如果将来 schema 的运行期定制能力变复杂（例如按上下文解析），
+应当拆出独立的 `ScriptMetadataResolver`，而不是把补丁表继续堆在这里。
+
+## 16. 还没收敛的部分
 
 | 项 | 现状 | 建议 |
 |---|---|---|
@@ -388,3 +485,4 @@ Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 | 批量删除 | `deleteAllInBatch` / JPQL 批量删除不触发拦截器，CONTENT 脚本残留 | 补巡检 SQL（README 已给），或提供显式批量清理接口 |
 | 共享 key | CONTENT 语义下删一个聚合会删掉共享脚本 | 文档已声明「共享请用 KEY 模式」，未做引用计数 |
 | 草稿清理 | **已实现**：`status=DRAFT` + `update_time` 双条件，默认 24h / 每 10 分钟 | 多实例部署时各实例都会扫同一张表，条件更新是幂等的，暂不加分布式锁 |
+| 容器元素类型 | `Map<String, OrderLine>` 只展开成 `Map`，泛型在反射层被擦除 | 容器只表达形状是刻意选择（议题 #6）；若要补元素类型提示，得改用 `getGenericType()` 解析 `ParameterizedType`，属 P1 |

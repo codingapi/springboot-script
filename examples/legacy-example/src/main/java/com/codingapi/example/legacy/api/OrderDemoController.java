@@ -33,7 +33,7 @@ import java.util.Map;
 public class OrderDemoController {
 
     /**
-     * 示例里只有一个脚本类型；声明类的 type 与字段上的 type 必须是同一个值。
+     * 示例里只有一个脚本类型；元数据里的 type 与字段上的 type 必须是同一个值。
      */
     static final String ORDER_TYPE = "order";
 

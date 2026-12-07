@@ -1,0 +1,164 @@
+package com.codingapi.script.repository;
+
+import com.codingapi.script.domain.ScriptKeyRef;
+import com.codingapi.script.domain.ScriptStatus;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.jdbc.core.RowMapper;
+
+import java.util.List;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 脚本表 JDBC 实现：upsert 语义、草稿状态保持、并发插入回退
+ */
+public class ScriptKeyRefRepositoryImplTest {
+
+    private static final String INSERT =
+            "insert into t_script_key (id, meta_type, content, update_time, status) values (?, ?, ?, ?, ?)";
+
+    private static final String UPSERT_UPDATE =
+            "update t_script_key set content = ?, meta_type = coalesce(?, meta_type), update_time = ?,"
+                    + " status = ? where id = ?";
+
+    private static final String UPDATE_CONTENT =
+            "update t_script_key set content = ?, meta_type = coalesce(?, meta_type), update_time = ? where id = ?";
+
+    private final JdbcOperations jdbc = mock(JdbcOperations.class);
+
+    private final ScriptKeyRefRepositoryImpl repository = new ScriptKeyRefRepositoryImpl(this.jdbc);
+
+    private ScriptKeyRef ref(String key, String content) {
+        return ScriptKeyRef.of(key, content);
+    }
+
+    @Test
+    public void shouldUpdateExistingRowOnSave() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+
+        this.repository.save("order", ref("k1", "println 1"));
+
+        verify(this.jdbc, never()).update(eq(INSERT), any(Object[].class));
+    }
+
+    @Test
+    public void shouldInsertWhenUpdateMisses() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(0);
+
+        this.repository.save("order", ref("k1", "println 1"));
+
+        verify(this.jdbc, times(1)).update(eq(INSERT), any(Object[].class));
+    }
+
+    @Test
+    public void shouldFallbackToUpdateWhenInsertConflicts() {
+        when(this.jdbc.update(anyString(), any(Object[].class)))
+                .thenReturn(0)
+                .thenThrow(new DuplicateKeyException("dup"))
+                .thenReturn(1);
+
+        this.repository.save("order", ref("k1", "println 1"));
+
+        verify(this.jdbc, times(2)).update(eq(UPSERT_UPDATE), any(Object[].class));
+    }
+
+    @Test
+    public void shouldOnlyOverwriteContentWhenSavingDraftOverExistingRow() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+
+        this.repository.saveDraft("order", ref("k1", "println 1"));
+
+        verify(this.jdbc, never()).update(eq(INSERT), any(Object[].class));
+    }
+
+    @Test
+    public void shouldInsertDraftWhenRowMissing() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(0);
+
+        this.repository.saveDraft("order", ref("k1", "println 1"));
+
+        verify(this.jdbc, times(1)).update(eq(INSERT),
+                eq("k1"), eq("order"), eq("println 1"), any(Long.class), eq(ScriptStatus.DRAFT));
+    }
+
+    @Test
+    public void shouldFallbackToUpdateContentWhenDraftInsertConflicts() {
+        when(this.jdbc.update(anyString(), any(Object[].class)))
+                .thenReturn(0)
+                .thenThrow(new DuplicateKeyException("dup"))
+                .thenReturn(1);
+
+        this.repository.saveDraft("order", ref("k1", "println 1"));
+
+        verify(this.jdbc, times(2)).update(eq(UPDATE_CONTENT), any(Object[].class));
+    }
+
+    @Test
+    public void shouldTreatNullContentAsEmpty() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+
+        this.repository.updateContent("order", ref("k1", null));
+
+        verify(this.jdbc).update(eq(UPDATE_CONTENT), eq(""), eq("order"), any(Long.class), eq("k1"));
+    }
+
+    @Test
+    public void shouldReportWhetherContentUpdateHit() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(1, 0);
+
+        Assertions.assertTrue(this.repository.updateContent("order", ref("k1", "a")));
+        Assertions.assertFalse(this.repository.updateContent("order", ref("k2", "b")));
+    }
+
+    @Test
+    public void shouldReturnMetaTypeOrNull() {
+        when(this.jdbc.queryForList(anyString(), eq(String.class), eq("k1"))).thenReturn(List.of("order"));
+        when(this.jdbc.queryForList(anyString(), eq(String.class), eq("k2"))).thenReturn(List.of());
+
+        Assertions.assertEquals("order", this.repository.getMetaType("k1"));
+        Assertions.assertNull(this.repository.getMetaType("k2"));
+    }
+
+    @Test
+    public void shouldReportWhetherMarkReadyChanged() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(1, 0);
+
+        Assertions.assertTrue(this.repository.markReady("k1"));
+        Assertions.assertFalse(this.repository.markReady("k2"));
+    }
+
+    @Test
+    public void shouldReturnDeletedDraftCount() {
+        when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(3);
+
+        Assertions.assertEquals(3, this.repository.deleteDraftsBefore(1000L));
+        verify(this.jdbc).update(anyString(), eq(ScriptStatus.DRAFT), eq(1000L));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void shouldReturnScriptOrNullByKey() {
+        when(this.jdbc.query(anyString(), any(RowMapper.class), eq("k1"))).thenReturn(List.of(ref("k1", "a")));
+        when(this.jdbc.query(anyString(), any(RowMapper.class), eq("k2"))).thenReturn(List.of());
+
+        Assertions.assertEquals("a", this.repository.getByKey("k1").content());
+        Assertions.assertNull(this.repository.getByKey("k2"));
+    }
+
+    @Test
+    public void shouldDeleteByKey() {
+        this.repository.delete("k1");
+
+        verify(this.jdbc).update(eq("delete from t_script_key where id = ?"), eq("k1"));
+    }
+}

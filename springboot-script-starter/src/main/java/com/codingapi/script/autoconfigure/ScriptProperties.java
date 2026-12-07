@@ -5,8 +5,6 @@ import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * 脚本框架配置
@@ -21,14 +19,6 @@ public class ScriptProperties {
      * 默认关闭（仅告警），便于存量字段分步补齐声明。
      */
     private boolean metadataStrict = false;
-
-    /**
-     * 额外的元数据声明类扫描包。
-     * <p>
-     * 默认只扫描 Spring 容器里标注了 {@code @ScriptType} 的 Bean；
-     * 若声明类不是 Bean（纯 POJO 或位于第三方 jar），把包名配到这里即可。
-     */
-    private List<String> metadataScanPackages = new ArrayList<>();
 
     /**
      * 脚本正文 LRU 缓存条目上限，<=0 使用默认值 1000

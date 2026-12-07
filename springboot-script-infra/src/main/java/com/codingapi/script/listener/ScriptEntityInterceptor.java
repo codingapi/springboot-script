@@ -20,6 +20,13 @@ import org.hibernate.type.Type;
  * <p>
  * 触发频率：实体有任何脏字段就会进入 {@link #onFlushDirty}，此时脚本行会被整行覆盖写一次
  * ——「宁可每次数据都修改」是刻意选择的策略，代价是一次 update，换来的是不需要任何脏检查协作。
+ * <p>
+ * <b>两套重载都要覆写</b>：Hibernate 6 的 {@code Interceptor} 同时保留
+ * {@code (Object, Object, ...)} 与 {@code (Object, Serializable, ...)} 两个签名，
+ * 且两者的默认实现互不委托（{@code Serializable} 那套是空实现）。
+ * 框架内部走 {@code onPersist} / {@code onRemove}，它们委托到 {@code Object} 那套；
+ * 这里把 {@code Serializable} 那套也一并覆写，避免调用方（或将来的 Hibernate 版本）
+ * 绑到空实现上导致脚本回填静默失效。
  */
 @Slf4j
 public class ScriptEntityInterceptor implements Interceptor {
@@ -33,7 +40,21 @@ public class ScriptEntityInterceptor implements Interceptor {
     }
 
     @Override
+    public boolean onSave(Object entity, java.io.Serializable id, Object[] state, String[] propertyNames, Type[] types)
+            throws CallbackException {
+        persist(entity);
+        return false;
+    }
+
+    @Override
     public boolean onFlushDirty(Object entity, Object id, Object[] currentState, Object[] previousState,
+                               String[] propertyNames, Type[] types) throws CallbackException {
+        persist(entity);
+        return false;
+    }
+
+    @Override
+    public boolean onFlushDirty(Object entity, java.io.Serializable id, Object[] currentState, Object[] previousState,
                                String[] propertyNames, Type[] types) throws CallbackException {
         persist(entity);
         return false;
@@ -42,6 +63,16 @@ public class ScriptEntityInterceptor implements Interceptor {
     @Override
     public void onDelete(Object entity, Object id, Object[] state, String[] propertyNames, Type[] types)
             throws CallbackException {
+        cleanup(entity);
+    }
+
+    @Override
+    public void onDelete(Object entity, java.io.Serializable id, Object[] state, String[] propertyNames, Type[] types)
+            throws CallbackException {
+        cleanup(entity);
+    }
+
+    private void cleanup(Object entity) {
         try {
             Object target = unwrap(entity);
             ScriptKeyRefContext context = ScriptKeyRefContext.getInstance();
@@ -50,7 +81,7 @@ public class ScriptEntityInterceptor implements Interceptor {
             }
         } catch (RuntimeException e) {
             // 删除脚本失败必须让业务删除一起回滚，否则会留下无主脚本
-            log.error("脚本清理失败, entity:{}", entity.getClass().getName(), e);
+            log.error("脚本清理失败, entity:{}", entity == null ? null : entity.getClass().getName(), e);
             throw e;
         }
     }

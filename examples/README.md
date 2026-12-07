@@ -91,7 +91,7 @@ npm run build                                 # tsc --noEmit + vite build
 | 文件 | 说明 |
 |---|---|
 | `domain/LegacyOrder` | `String script` + `@GroovyScript(type="order", mode=KEY)`，列里存 key |
-| `declaration/OrderScriptDeclaration` | 元数据的唯一来源：`@ScriptType` + `@ScriptBind` + `@ScriptRequest` |
+| `metadata/OrderScriptMetadataProvider` | 元数据的唯一来源：`ScriptMetadataProvider` 显式定义 `binds` / `requests` / `returnType`（纯内存，不落库） |
 | `infra/LegacyOrderEntity` | 普通 JPA 实体，脚本列就是 `varchar`，没有 `@Convert` |
 | `domain/LegacyOrderRepository` | 普通仓储，零脚本代码 |
 | `api/OrderDemoController` | 创建时用 `saveDraft` 占 key，执行用 `invokeKey` |
@@ -101,6 +101,7 @@ npm run build                                 # tsc --noEmit + vite build
 | 文件 | 说明 |
 |---|---|
 | `domain/Order` | `ScriptKeyRef script`，业务侧持有正文 |
+| `metadata/OrderScriptMetadataProvider` | 元数据的唯一来源：`ScriptMetadataProvider` 显式定义 `binds` / `requests` / `returnType`（纯内存，不落库） |
 | `infra/OrderEntity` | 多了 `@Convert(converter = ScriptKeyRefConverter.class)` |
 | `domain/OrderRepository` | 保存后把 entity 上的 ref 回写到领域对象（key 回填） |
 | `api/OrderDemoController` | 执行用 `invokeField`，字段类型换了调用点也不用改 |
