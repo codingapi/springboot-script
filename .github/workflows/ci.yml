@@ -56,9 +56,12 @@ jobs:
 
       # 上传聚合报告（infra / framework 被 starter 的集成测试覆盖的部分也在里面），
       # 单个文件就够，不需要按模块传多份。
-      # 没配 token 时（例如 fork 来的 PR 拿不到 secret）跳过，不让 CI 无故变红
+      # 没配 token 时（例如 fork 来的 PR 拿不到 secret）跳过，不让 CI 无故变红。
+      # 注意 if 里不能直接写 secrets.*（不是 if 的可用上下文），借 env 转一手。
       - name: Upload coverage to Codecov
-        if: secrets.CODECOV_TOKEN != ''
+        if: env.CODECOV_TOKEN != ''
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
