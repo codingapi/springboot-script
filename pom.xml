@@ -29,6 +29,15 @@
         <maven.javadoc.plugin>3.6.1</maven.javadoc.plugin>
         <nexus.staging.maven.plugin>1.6.13</nexus.staging.maven.plugin>
         <maven.gpg.plugin>3.1.0</maven.gpg.plugin>
+
+        <!--
+            覆盖率门槛（仅 -P travis 生效）：
+            默认值取「全仓库最弱模块」的下限，覆盖率已经更高的模块在自己的 <properties> 里覆盖，
+            这样每个模块的门槛都贴在它自己的现状上，而不是用一个全局数字放水或误伤。
+        -->
+        <jacoco.version>0.8.12</jacoco.version>
+        <jacoco.line.minimum>0.45</jacoco.line.minimum>
+        <jacoco.branch.minimum>0.35</jacoco.branch.minimum>
     </properties>
 
     <!--
@@ -191,12 +200,18 @@
 
             <build>
                 <plugins>
+                    <!--
+                        覆盖率：prepare-agent 采集 → report 出 HTML/XML（给 Codecov）→ check 卡门槛。
+                        check 绑在 verify 上，所以 CI 走 `mvn verify -P travis`；
+                        只跑 `mvn test` 不会卡门槛（本地想快的时候用）。
+                    -->
                     <plugin>
                         <groupId>org.jacoco</groupId>
                         <artifactId>jacoco-maven-plugin</artifactId>
-                        <version>0.8.12</version>
+                        <version>${jacoco.version}</version>
                         <executions>
                             <execution>
+                                <id>prepare-agent</id>
                                 <goals>
                                     <goal>prepare-agent</goal>
                                 </goals>
@@ -208,19 +223,34 @@
                                     <goal>report</goal>
                                 </goals>
                             </execution>
+                            <execution>
+                                <id>check</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>check</goal>
+                                </goals>
+                                <configuration>
+                                    <rules>
+                                        <rule>
+                                            <element>BUNDLE</element>
+                                            <limits>
+                                                <limit>
+                                                    <counter>LINE</counter>
+                                                    <value>COVEREDRATIO</value>
+                                                    <minimum>${jacoco.line.minimum}</minimum>
+                                                </limit>
+                                                <limit>
+                                                    <counter>BRANCH</counter>
+                                                    <value>COVEREDRATIO</value>
+                                                    <minimum>${jacoco.branch.minimum}</minimum>
+                                                </limit>
+                                            </limits>
+                                        </rule>
+                                    </rules>
+                                </configuration>
+                            </execution>
                         </executions>
                     </plugin>
-
-                    <plugin>
-                        <groupId>org.openclover</groupId>
-                        <artifactId>clover-maven-plugin</artifactId>
-                        <version>4.5.2</version>
-                        <configuration>
-                            <generateHtml>true</generateHtml>
-                            <generateXml>true</generateXml>
-                        </configuration>
-                    </plugin>
-
                 </plugins>
             </build>
         </profile>

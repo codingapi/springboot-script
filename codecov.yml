@@ -1,0 +1,23 @@
+# Codecov 配置：PR 上按「整体 + 本次新增代码」两个维度卡覆盖率。
+# Maven 那边的 jacoco:check 卡的是各模块自己的下限（见父 pom 的 jacoco.line.minimum），
+# 这里卡的是聚合口径 —— 两者互补，前者能本地复现，后者能拦住「新增代码没测试」。
+coverage:
+  status:
+    project:
+      default:
+        target: 80%
+        threshold: 1%
+    patch:
+      default:
+        target: 70%
+        threshold: 5%
+
+# 摘要里保留「模块 / 目录」两个维度的分解，便于看出是哪一层掉下来了
+comment:
+  layout: "reach, diff, flags, files"
+  behavior: default
+  require_changes: false
+
+ignore:
+  # 测试代码与示例不计入覆盖率
+  - "**/src/test/**"

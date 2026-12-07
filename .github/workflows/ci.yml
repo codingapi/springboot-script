@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, dev ]
+  pull_request:
+    branches: [ main, dev ]
+  workflow_dispatch:
+
+# 同一分支上重复推送时取消上一次，省 runner 也避免覆盖率报告互相覆盖
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+
+      # -P travis 才挂 jacoco（prepare-agent / report / check），本地默认 profile 不带插桩
+      - name: Compile
+        run: mvn -B -ntp -P travis clean compile
+
+      # verify 而不是 test：jacoco:check 绑在 verify 上，覆盖率不达标在这里失败
+      - name: Test & Coverage Gate
+        run: mvn -B -ntp -P travis verify
+
+      # 覆盖率 HTML：失败时也能点进去看到底哪几行没覆盖
+      - name: Upload JaCoCo Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-report
+          path: |
+            springboot-script-*/target/site/jacoco/
+            springboot-script-starter/target/site/jacoco-aggregate/
+          retention-days: 7
+
+      - name: Upload Test Reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: springboot-script-*/target/surefire-reports/
+          retention-days: 7
+
+      # 上传聚合报告（infra / framework 被 starter 的集成测试覆盖的部分也在里面），
+      # 单个文件就够，不需要按模块传多份。
+      # 没配 token 时（例如 fork 来的 PR 拿不到 secret）跳过，不让 CI 无故变红
+      - name: Upload coverage to Codecov
+        if: secrets.CODECOV_TOKEN != ''
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: springboot-script-starter/target/site/jacoco-aggregate/jacoco.xml
+          flags: unittests
+          fail_ci_if_error: true
+          verbose: true
+
+      - name: Install
+        run: mvn -B -ntp -P travis -DskipTests install

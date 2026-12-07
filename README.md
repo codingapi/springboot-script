@@ -1,5 +1,8 @@
 # springboot-script
 
+[![CI](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml/badge.svg)](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/codingapi/springboot-script/branch/main/graph/badge.svg)](https://codecov.io/gh/codingapi/springboot-script)
+
 面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦，
 支持「字段值是正文」与「字段值是 key」两种形态逐字段共存，存量代码可以零改动接入。
 
@@ -750,11 +753,25 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    否则表不会被建、实体也不进元模型（启动时会在 `ScriptMetadataRegistrar` 上暴露成「表不存在」）。
    没写 `@EntityScan` 的应用不受影响。
 
-## 十、测试
+## 十、测试与 CI
 
 ```bash
-mvn clean test
+mvn clean test                 # 本地：只跑测试
+mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:check 绑在 verify）
 ```
+
+`.github/workflows/ci.yml` 做四件事：编译 → `verify`（测试 + 覆盖率门槛）→ 上传覆盖率与测试报告
+→ Codecov。覆盖率有两道闸门，各管一段：
+
+| 闸门 | 位置 | 管什么 |
+|---|---|---|
+| `jacoco:check` | 各模块 `verify` 阶段 | 模块自己的下限：framework 行 50%/分支 40%，interface 75%/50%，starter 95%/85%（父 pom 的 `jacoco.line.minimum`，模块可覆盖） |
+| Codecov status | PR 检查项 | 聚合口径：整体 ≥ 80%、本次新增代码 ≥ 70%（见 `codecov.yml`） |
+
+聚合报告由 starter 的 `jacoco:report-aggregate` 产出（`target/site/jacoco-aggregate/jacoco.xml`）：
+它是唯一依赖全部模块、且集成测试都在其中跑的模块，所以只有在这里能统计出
+「infra 的 JDBC 仓储 / 拦截器被 starter 的用例覆盖了多少」—— 各模块自己的报告只看得到本模块的测试。
+当前实测：行 82.8% / 分支 66.0%。
 
 覆盖范围：
 
