@@ -8,6 +8,10 @@ import jakarta.persistence.Converter;
 /**
  * 脚本列映射：只做 {@code 字段值 ↔ key} 的双向映射，不承担任何持久化动作。
  * <p>
+ * 只用于 REF 模式（{@code ScriptKeyRef} 字段）。CONTENT 模式（{@code String} 字段）不用它：
+ * 那种模式下 field 与 column 都是 String，没有转换可言，key 由
+ * {@code ScriptEntityInterceptor} 直接回写 state。
+ * <p>
  * 历史教训：此前在 {@link #convertToDatabaseColumn} 里顺手写脚本表，
  * 更新走 merge 时该写入会被 flush 丢弃，业务表留下悬空 key、正文永久丢失。
  * 现在脚本行的写入交给 Hibernate 会话拦截器（框架自动注册）或显式调用的

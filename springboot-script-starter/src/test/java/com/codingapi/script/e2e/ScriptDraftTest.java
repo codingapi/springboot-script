@@ -137,13 +137,26 @@ public class ScriptDraftTest {
     }
 
     @Test
+    public void refMode_shouldWriteReadyDirectly() {
+        LegacyOrder order = new LegacyOrder();
+        order.setName("ref-write");
+        order.setRefScript(ScriptKeyRef.of("def execute() { 7 }"));
+        legacyOrderRepository.save(order);
+
+        Assertions.assertEquals(ScriptStatus.READY, status(order.getRefScript().key()),
+                "REF 模式直接写正式脚本，不经过草稿");
+    }
+
+    @Test
     public void contentMode_shouldWriteReadyDirectly() {
         LegacyOrder order = new LegacyOrder();
         order.setName("content-write");
-        order.setContentScript(ScriptKeyRef.of("def execute() { 7 }"));
+        order.setBodyScript("def execute() { 8 }");
         legacyOrderRepository.save(order);
 
-        Assertions.assertEquals(ScriptStatus.READY, status(order.getContentScript().key()),
+        String key = jdbcTemplate.queryForObject(
+                "select body_script from t_legacy_order where id = ?", String.class, order.getId());
+        Assertions.assertEquals(ScriptStatus.READY, status(key),
                 "CONTENT 模式直接写正式脚本，不经过草稿");
     }
 }

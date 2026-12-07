@@ -1,6 +1,7 @@
 package com.codingapi.script.domain;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -17,7 +18,7 @@ public class Order {
      * <p>
      * 注解只为提供 metadata 的 type，去掉注解也能工作（type 为空）。
      */
-    @GroovyScript(type = "order")
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
     private ScriptKeyRef script;
 
     /**

@@ -15,10 +15,13 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 双模字段：KEY（String，值为 key）与 CONTENT（ScriptKeyRef，值为正文）逐字段共存。
- * <p>
- * 核心断言是「行为分流」：CONTENT 会影响脚本表，KEY 完全不影响，
- * 这样存量字段可以保持原样，新字段逐步切到 CONTENT。
+ * 三种模式在同一张表上共存，并逐字段分流：
+ * <ul>
+ *     <li>KEY：{@code String} 值是 key，框架不碰脚本表；</li>
+ *     <li>REF：{@code ScriptKeyRef} 值对象携带正文与 key，保存时直接搬运；</li>
+ *     <li>CONTENT：{@code String} 值是正文，框架回写 key，更新时复用同一行的历史 key。</li>
+ * </ul>
+ * 核心断言是「行为分流 + key 稳定」：CONTENT 字段重复保存不能换 key，KEY 字段完全不影响脚本表。
  */
 @SpringBootTest
 public class ScriptModeTest {
@@ -43,9 +46,15 @@ public class ScriptModeTest {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    private String dbContentScriptColumn(long id) {
+    private String dbRefScriptColumn(long id) {
         List<String> rows = jdbcTemplate.queryForList(
-                "select content_script from t_legacy_order where id = ?", String.class, id);
+                "select ref_script from t_legacy_order where id = ?", String.class, id);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private String dbBodyScriptColumn(long id) {
+        List<String> rows = jdbcTemplate.queryForList(
+                "select body_script from t_legacy_order where id = ?", String.class, id);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -85,19 +94,100 @@ public class ScriptModeTest {
     }
 
     @Test
-    public void contentMode_shouldWriteScriptRowAndBackfillKey() {
+    public void refMode_shouldWriteScriptRowAndBackfillKey() {
+        int before = scriptRows();
+
+        LegacyOrder order = new LegacyOrder();
+        order.setName("ref");
+        order.setRefScript(ScriptKeyRef.of("println 'ref'"));
+        legacyOrderRepository.save(order);
+
+        Assertions.assertEquals(before + 1, scriptRows(), "REF 模式应新增一行脚本");
+        Assertions.assertNotNull(order.getRefScript().key(), "保存后应回填 key");
+        Assertions.assertEquals("println 'ref'", scriptContent(order.getRefScript().key()));
+        Assertions.assertEquals(order.getRefScript().key(), dbRefScriptColumn(order.getId()),
+                "REF 字段在库里仍然存 key");
+    }
+
+    @Test
+    public void contentMode_shouldWriteKeyToColumnAndBodyToScriptRow() {
         int before = scriptRows();
 
         LegacyOrder order = new LegacyOrder();
         order.setName("content");
-        order.setContentScript(ScriptKeyRef.of("println 'content'"));
+        order.setBodyScript("println 'content'");
         legacyOrderRepository.save(order);
 
         Assertions.assertEquals(before + 1, scriptRows(), "CONTENT 模式应新增一行脚本");
-        Assertions.assertNotNull(order.getContentScript().key(), "保存后应回填 key");
-        Assertions.assertEquals("println 'content'", scriptContent(order.getContentScript().key()));
-        Assertions.assertEquals(order.getContentScript().key(), dbContentScriptColumn(order.getId()),
-                "CONTENT 字段在库里仍然存 key");
+        String key = dbBodyScriptColumn(order.getId());
+        Assertions.assertNotNull(key, "CONTENT 模式的列里必须是 key");
+        Assertions.assertNotEquals("println 'content'", key, "列里不能是正文");
+        Assertions.assertEquals("println 'content'", scriptContent(key), "正文应落在脚本表");
+    }
+
+    @Test
+    public void contentMode_reloadShouldReturnBodyNotKey() {
+        LegacyOrder order = new LegacyOrder();
+        order.setName("content-reload");
+        order.setBodyScript("println 'reload'");
+        legacyOrderRepository.save(order);
+
+        LegacyOrder loaded = legacyOrderRepository.getById(order.getId());
+
+        Assertions.assertEquals("println 'reload'", loaded.getBodyScript(), "实体上拿到的必须是正文");
+    }
+
+    @Test
+    public void contentMode_updateShouldReuseHistoryKey() {
+        LegacyOrder order = new LegacyOrder();
+        order.setName("content-update");
+        order.setBodyScript("println 1");
+        legacyOrderRepository.save(order);
+        String key = dbBodyScriptColumn(order.getId());
+        int rows = scriptRows();
+
+        order.setBodyScript("println 2");
+        legacyOrderRepository.save(order);
+
+        Assertions.assertEquals(key, dbBodyScriptColumn(order.getId()), "更新不应更换 key");
+        Assertions.assertEquals("println 2", scriptContent(key), "正文应被覆盖");
+        Assertions.assertEquals(rows, scriptRows(), "更新不应新增脚本行");
+
+        LegacyOrder reloaded = legacyOrderRepository.getById(order.getId());
+        Assertions.assertEquals("println 2", reloaded.getBodyScript());
+    }
+
+    @Test
+    public void contentMode_clearingBodyShouldRemoveScript() {
+        LegacyOrder order = new LegacyOrder();
+        order.setName("content-clear");
+        order.setBodyScript("println 1");
+        legacyOrderRepository.save(order);
+        String key = dbBodyScriptColumn(order.getId());
+        Assertions.assertTrue(scriptExists(key));
+
+        order.setBodyScript(null);
+        legacyOrderRepository.save(order);
+
+        Assertions.assertNull(dbBodyScriptColumn(order.getId()), "清空正文后列也要清空");
+        Assertions.assertFalse(scriptExists(key), "清空正文等于解除绑定，脚本一并删除");
+    }
+
+    @Test
+    public void contentMode_recreatingScriptShouldKeepSameKey() {
+        LegacyOrder order = new LegacyOrder();
+        order.setName("content-recreate");
+        order.setBodyScript("println 1");
+        legacyOrderRepository.save(order);
+        String key = dbBodyScriptColumn(order.getId());
+
+        // 模拟脚本行被巡检/人工清掉：再保存时按原 key 重建，业务侧记着的 key 不失效
+        ScriptKeyRefContext.getInstance().delete(key);
+        order.setBodyScript("println 2");
+        legacyOrderRepository.save(order);
+
+        Assertions.assertEquals(key, dbBodyScriptColumn(order.getId()), "仍应使用原 key");
+        Assertions.assertEquals("println 2", scriptContent(key), "脚本行应按原 key 重建");
     }
 
     @Test
@@ -115,14 +205,25 @@ public class ScriptModeTest {
     }
 
     @Test
-    public void contentMode_shouldExecuteByFieldValue() {
+    public void refMode_shouldExecuteByFieldValue() {
         LegacyOrder order = new LegacyOrder();
-        order.setName("content-execute");
-        order.setContentScript(ScriptKeyRef.of("def execute(String name) { return 'hello ' + name }"));
+        order.setName("ref-execute");
+        order.setRefScript(ScriptKeyRef.of("def execute(String name) { return 'hello ' + name }"));
         legacyOrderRepository.save(order);
 
         Assertions.assertEquals("hello lorne",
-                scriptGateway.invokeField("order", order.getContentScript(), null, "lorne"));
+                scriptGateway.invokeField("order", order.getRefScript(), null, "lorne"));
+    }
+
+    @Test
+    public void contentMode_shouldExecuteByBody() {
+        LegacyOrder order = new LegacyOrder();
+        order.setName("content-execute");
+        order.setBodyScript("def execute(String name) { return 'body ' + name }");
+        legacyOrderRepository.save(order);
+
+        Assertions.assertEquals("body lorne",
+                scriptGateway.invoke("order", order.getBodyScript(), null, "lorne"));
     }
 
     @Test
@@ -142,16 +243,29 @@ public class ScriptModeTest {
     }
 
     @Test
-    public void contentMode_deleteShouldRemoveScript() {
+    public void refMode_deleteShouldRemoveScript() {
         LegacyOrder order = new LegacyOrder();
-        order.setName("content-delete");
-        order.setContentScript(ScriptKeyRef.of("println 2"));
+        order.setName("ref-delete");
+        order.setRefScript(ScriptKeyRef.of("println 2"));
         legacyOrderRepository.save(order);
-        String key = order.getContentScript().key();
+        String key = order.getRefScript().key();
 
         legacyOrderRepository.delete(order);
 
-        Assertions.assertFalse(scriptExists(key), "CONTENT 模式从属于聚合，删除业务对象应级联删除脚本");
+        Assertions.assertFalse(scriptExists(key), "REF 模式从属于聚合，删除业务对象应级联删除脚本");
+    }
+
+    @Test
+    public void contentMode_deleteShouldRemoveScript() {
+        LegacyOrder order = new LegacyOrder();
+        order.setName("content-delete");
+        order.setBodyScript("println 3");
+        legacyOrderRepository.save(order);
+        String key = dbBodyScriptColumn(order.getId());
+
+        legacyOrderRepository.delete(order);
+
+        Assertions.assertFalse(scriptExists(key), "CONTENT 模式同样级联删除脚本");
     }
 
     @Test

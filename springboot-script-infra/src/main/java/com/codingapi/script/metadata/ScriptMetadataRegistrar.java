@@ -103,11 +103,12 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
      * <p>
      * 启动期做两件事：
      * <ol>
-     *     <li>模式与字段类型不匹配（{@code mode=KEY} 打在值对象上、{@code mode=CONTENT} 打在 String 上、
-     *     注解打在其它类型上）直接失败 —— 这类错误与运行数据无关，越早暴露越好；</li>
+     *     <li>模式与字段类型不匹配（{@code mode=KEY}/{@code mode=CONTENT} 打在值对象上、
+     *     {@code mode=REF} 打在 String 上、注解打在其它类型上）直接失败
+     *     —— 这类错误与运行数据无关，越早暴露越好；</li>
      *     <li>引用了未注册的 type 时告警（{@code metadata-strict=true} 则失败）。</li>
      * </ol>
-     * 同时输出 CONTENT / KEY 字段数量，便于存量迁移时确认「哪些字段还在 KEY 模式」。
+     * 同时输出三种模式的字段数量，便于存量迁移时确认「哪些字段还在 KEY 模式」。
      */
     private void validateEntityReferences(ScriptMetadataContext context) {
         EntityManagerFactory entityManagerFactory = this.entityManagerFactoryProvider.getIfAvailable();
@@ -115,8 +116,9 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
             return;
         }
         Set<String> missing = new TreeSet<>();
-        int[] contentFields = {0};
         int[] keyFields = {0};
+        int[] contentFields = {0};
+        int[] refFields = {0};
         for (EntityType<?> entityType : entityManagerFactory.getMetamodel().getEntities()) {
             Class<?> javaType = entityType.getJavaType();
             ReflectionUtils.doWithFields(javaType, field -> {
@@ -127,10 +129,10 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
                 if (mode == null) {
                     return;
                 }
-                if (mode == ScriptMode.CONTENT) {
-                    contentFields[0]++;
-                } else {
-                    keyFields[0]++;
+                switch (mode) {
+                    case KEY -> keyFields[0]++;
+                    case CONTENT -> contentFields[0]++;
+                    case REF -> refFields[0]++;
                 }
                 GroovyScript annotation = field.getAnnotation(GroovyScript.class);
                 if (annotation == null || annotation.type().isBlank()) {
@@ -142,7 +144,8 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
                 }
             });
         }
-        log.info("脚本字段声明校验通过, CONTENT 字段:{}, KEY 字段:{}", contentFields[0], keyFields[0]);
+        log.info("脚本字段声明校验通过, KEY 字段:{}, CONTENT 字段:{}, REF 字段:{}",
+                keyFields[0], contentFields[0], refFields[0]);
         if (missing.isEmpty()) {
             return;
         }

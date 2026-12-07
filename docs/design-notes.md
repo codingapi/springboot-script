@@ -37,6 +37,10 @@ order.setScript(entity.getScript().getContent());   // key 没了
 **决策**：领域字段用值对象 `ScriptKeyRef`，同时携带 `content` 与 `key`，
 load 时 key 天然回到领域，save 时直接搬运。
 
+**CONTENT 模式是另一条路**：字段仍是 `String`（值是正文），key 不进对象，
+保存时按主键回查这一行的旧列值得到历史 key（见第 16 节）。它牺牲一次查询换「字段类型不变」，
+两条路都成立，选哪条看约束而不是看偏好。
+
 **约束（不是风格问题，是正确性问题）**：
 
 - `content` 不可变，`change(String)` 返回新实例 —— Hibernate 对带 converter 的属性做脏检查用 `equals`，
@@ -90,29 +94,37 @@ load 时 key 天然回到领域，save 时直接搬运。
 
 **代价**：实体任意字段变更都会带一次脚本 `update`。对脚本这种低频写、高频读的数据可以接受。
 
-## 5. 双模以「字段类型」为界，数据库列保持同构
+## 5. 三种模式以「字段值语义」为界，数据库列保持同构
 
 **问题**：存量系统的字段是 `@GroovyScript String`（值 = key）。如果新框架只支持
 `ScriptKeyRef`，所有存量字段都要改类型，而改类型在很多人印象里意味着改表 + 洗数据。
+反过来，如果只提供「值 = key」这一种形态，业务侧就永远拿不到正文，每次读都要自己回表。
 
-**决策**：同一张表、同一套列（都是存 key 的 `varchar`），用字段类型区分语义：
+**决策**：同一张表、同一套列（都是存 key 的 `varchar`），用字段「放什么」区分三种语义：
 
-| 字段类型 | 模式 | 字段值 |
-|---|---|---|
-| `ScriptKeyRef` | CONTENT | 正文 |
-| `String` + `@GroovyScript` | KEY | key |
+| 字段声明 | 模式 | 字段值 | key 由谁持有 |
+|---|---|---|---|
+| `String` + `@GroovyScript` | KEY | key | 业务自己（引用语义，不写不删） |
+| `String` + `mode = CONTENT` | CONTENT | 正文 | 框架写回列，保存时先查历史 |
+| `ScriptKeyRef` | REF | 正文 + key | 值对象自带 |
 
-**关键性质**：迁移不是数据迁移，只是字段声明迁移。
+**关键性质**：迁移不是数据迁移，只是字段声明迁移，三个方向互相转换都不动库：
 
-- KEY → CONTENT：改类型 + 加 `@Convert`。列里本来就是 key，读出来 `load(key)` 得到正文；
-- CONTENT → KEY：去掉 `@Convert`，类型改 `String`。业务侧直接拿到 key。
+- KEY → REF：类型改 `ScriptKeyRef` + `@Convert`，列里本来就是 key；
+- KEY → CONTENT：加 `@Convert(ScriptContentConverter)` + `mode = CONTENT`；
+- REF → KEY / CONTENT → REF：同理，只是声明改动。
 
-两种方向都不需要动库、不需要双写、不需要停机。
+**为什么模式逐字段声明而不是配置全局开关**：全局开关会让「一半表已迁移」的状态无法表达；
+逐字段声明允许按模块推进，同一个聚合里也能混用。
 
-**为什么 `AUTO` 以类型推断而不是配置全局开关**：全局开关会让「一半表已迁移」的状态无法表达；
-逐字段声明允许按模块推进，同一个聚合里也能混用。显式 `mode` 只在「想提前失败」时才需要。
+**为什么没有 `AUTO`（自动推断模式）**：`String` 上 KEY 与 CONTENT 类型完全一致，
+能推断出的只有「这是 String」，推不出作者想要 key 还是正文，猜错就是把正文当 key 存进库。
+所以注解的 `mode` 默认值是 `KEY`（给存量让路：升级框架不会改变任何既有字段的语义），
+CONTENT 必须显式声明；`ScriptKeyRef` 字段在**完全不写注解**时仍按类型推出 `REF`，
+但一旦写了注解又想省掉 `mode`，就会因为默认 `KEY` 与类型冲突而在启动期失败 ——
+这是刻意的：把「以为在写正文、其实是 key 引用」变成编译后立刻能看见的错误。
 
-**冲突处理**：`KEY` 配值对象、`CONTENT` 配 String、注解打在其它类型上，一律启动失败。
+**冲突处理**：`KEY` / `CONTENT` 配值对象、`REF` 配 String、注解打在其它类型上，一律启动失败。
 放在启动期而不是运行期，是因为这类错误与数据无关，越早暴露越好。
 
 ## 6. KEY 模式不级联删除、不写库
@@ -125,7 +137,7 @@ load 时 key 天然回到领域，save 时直接搬运。
 **理由**：KEY 是「引用」，同一个 key 可能被多个业务对象复用（旧框架里这是常见做法）。
 如果按 CONTENT 的语义级联删除，删一个业务对象会把别人的脚本一起删掉。
 
-CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
+CONTENT / REF 的语义才是「脚本从属于聚合」，所以只有它们级联。
 
 **可选严格校验**：`key-strict=true` 时，保存前校验 key 是否存在，缺失直接失败。
 默认关闭是因为存量场景里业务行可能先落库、脚本后补，强制校验会挡住正常流程。
@@ -315,7 +327,7 @@ starter 只是四个模块的依赖集合时，装配逻辑散落，starter 这�
 | 模块 | 内容 |
 |---|---|
 | starter | 全部 `@AutoConfiguration`、`ScriptProperties`、`AutoConfiguration.imports`、集成测试 |
-| infra | 实体、仓储、拦截器、元数据注册器（只提供实现） |
+| infra | 实体、仓储、拦截器、属性转换器、元数据注册器（只提供实现） |
 | interface | 控制器、异常处理、VO（只提供实现） |
 
 依赖方向始终 `starter → infra/interface → framework → annotation`，没有环。
@@ -402,8 +414,55 @@ Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 | 项 | 现状 | 建议 |
 |---|---|---|
 | annotation 模块依赖 | 只声明 `lombok:provided`，零运行时依赖 | 保持；如需防回归可加 enforcer `bannedDependencies` |
-| 批量删除 | `deleteAllInBatch` / JPQL 批量删除不触发拦截器，CONTENT 脚本残留 | 补巡检 SQL（README 已给），或提供显式批量清理接口 |
-| 共享 key | CONTENT 语义下删一个聚合会删掉共享脚本 | 文档已声明「共享请用 KEY 模式」，未做引用计数 |
+| 批量删除 | `deleteAllInBatch` / JPQL 批量删除不触发拦截器，CONTENT / REF 脚本残留 | 补巡检 SQL（README 已给），或提供显式批量清理接口 |
+| 共享 key | CONTENT / REF 语义下删一个聚合会删掉共享脚本 | 文档已声明「共享请用 KEY 模式」，未做引用计数 |
+| CONTENT 的行定位 | 依赖映射元模型定位「表 + 主键列 + 脚本列」，只在单表 / 单主键列 / 非公式列时成立；联表继承、组合主键、`@Formula` 时退化（拿不到历史 key 就新建，打 WARN） | 需要覆盖这些映射时改用 REF，或把主键列/表名做成可配置 |
 | 草稿清理 | `status=DRAFT` + `update_time` 双条件，默认 24h / 每 10 分钟 | 多实例部署时各实例都会扫同一张表，条件更新是幂等的，暂不加分布式锁 |
 | 容器元素类型 | `Map<String, OrderLine>` 只展开成 `Map`，泛型在反射层被擦除 | 容器只表达形状是刻意选择；若要补元素类型提示，得改用 `getGenericType()` 解析 `ParameterizedType`，属 P1 |
 | schema 运行期定制 | `ScriptMetadataContext` 同时持有执行元数据与 schema 补丁 | 定制能力变复杂时拆出独立的 `ScriptMetadataResolver` |
+
+## 16. CONTENT 模式：字段是 String 正文，key 靠「回查这一行」拿回来
+
+**问题**：CONTENT 的诉求是「字段类型必须是 `String`，值是正文」。但业务表那一列物理上必须是 key
+（三种模式共用列结构，编辑器、执行、缓存、跨对象共享都按 key 走）。于是产生两个缺口：
+
+1. **读方向**：列里是 key，实体上要看到正文；
+2. **写方向**：实体上是正文，列里要写回 key；而且更新时不能每次都生成新 key，
+   否则「同一条业务数据对应一串脚本行」，旧 key 全部悬空。
+
+**两个用不上的入口**（是 Hibernate 的行为边界，不是实现偏好）：
+
+- `Interceptor#onLoad` 没有调用点 —— Hibernate 6 的接口里保留了这个方法，但全库字节码里**找不到任何调用点**，
+  覆写了也不会被调用，所以读方向不能放这里；
+- `previousState` 里不是列值 —— 拦截器的 `onFlushDirty` 能拿到「这一行原来的 state」，
+  但里面是**转换后**的值（正文），不是列里的 key。历史 key 只能回查那一行。
+
+**实现（三处配合）**：
+
+| 环节 | 做法 | 原因 |
+|---|---|---|
+| 读 | `ScriptContentConverter`（`AttributeConverter<String,String>`）把 key 换成正文 | Hibernate 6 唯一还能介入读路径的地方 |
+| 写 | 拦截器在 `onSave` / `onFlushDirty` 里改写 `state[i] = key`，并写脚本行 | state 允许被拦截器改写，INSERT / UPDATE 用的就是这个数组；实测列里确实落的是 key |
+| 历史 key | `ScriptRowAccessor` 按主键回查：`select <脚本列> from <业务表> where <主键> = ?` | 列里那句 key 是唯一权威来源；映射元模型负责解析表名/列名，命名策略与 `@Column` 都已处理过 |
+
+**表名与列名只走映射元模型**：`Joinable` / `OuterJoinLoadable` 上的 `getTableName()` /
+`getPropertyColumnNames(String)` 是最顺手的入口，但 Hibernate 7 已把它们并进 `EntityPersister`
+（`OuterJoinLoadable` 删除），依赖它们会在升级时编译失败。
+这里用三个跨版本稳定的入口：`getMappedTableDetails().getTableName()`、
+`findAttributeMapping(属性)` 得到的 `BasicValuedModelPart#getSelectableName()`、
+`getIdentifierColumnNames()` —— 同一段实现在 6.5.3 与 7.4.5 的 jar 上分别实测编译通过。
+
+**为什么不用 owner 映射表**：看起来更「正规」，但有一个绕不过去的时序问题 ——
+自增主键（IDENTITY）在 `onSave` 阶段还是 `null`，映射行没法在插入时写；
+要补就得挂 `postFlush` 再回读主键，等于「为了省一次 select，换来一条延迟写入 + 一个窗口期」。
+而这一行的列里本来就有 key，回查是确定性的。**用一次 select 换掉一张表与一个时序漏洞。**
+
+**行为边界**：
+
+- 插入没有行、也没有历史 key → 一律新建，这是正确行为，不是缺陷；
+- 历史 key 对应的脚本行被删掉（巡检、人工清理）→ 按**原 key** 重建，业务侧持有的 key 不失效；
+- 正文被清空 → 视为解除绑定，脚本行一起删；
+- 保存多一次 `select`；`REF` 模式没有这一步，两者落库结果完全一致；
+- `ScriptRepositorySupport`（非 JPA 路径）**不处理 CONTENT**：它拿不到「这一行的旧列值」，
+  这类字段会被跳过（只打 debug 日志），脚本行与列里的 key 都不会被维护 —— 用 CONTENT 就必须走
+  实体拦截器；KEY / REF 在该路径下正常工作。

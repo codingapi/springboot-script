@@ -154,11 +154,17 @@ export function useScriptConsole() {
 
     const selectOrder = useCallback(
         async (order: OrderVO) => {
-            await loadSelection(api, {
-                order,
-                key: order.scriptKey ?? null,
-                type: order.scriptType ?? null
-            });
+            // 有 key（KEY / REF）就按 key 回查脚本表；没有 key（CONTENT）时正文就在业务对象上，
+            // 直接喂给编辑器，不再多查一次
+            await loadSelection(
+                api,
+                {
+                    order,
+                    key: order.scriptKey ?? null,
+                    type: order.scriptType ?? null
+                },
+                order.scriptKey ? '' : order.content ?? ''
+            );
         },
         [api, loadSelection]
     );

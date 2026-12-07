@@ -17,11 +17,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>
  * 按字段模式分流（{@code @GroovyScript} 的 {@code mode}）：
  * <ul>
- *     <li><b>CONTENT</b>（{@code ScriptKeyRef} 字段）：写入正文并回填 key；删除业务对象时级联删除脚本；</li>
- *     <li><b>KEY</b>（{@code String} 字段）：只把字段值当作已有脚本的引用，
+ *     <li><b>REF</b>（{@code ScriptKeyRef} 字段）：写入正文并回填 key；删除业务对象时级联删除脚本；</li>
+ *     <li><b>CONTENT</b>（{@code String} 字段，值是正文）：key 不在字段里，由
+ *     {@link #persistContent(String, String, String)} 按「历史 key」覆盖或新建；</li>
+ *     <li><b>KEY</b>（{@code String} 字段，值是 key）：只把字段值当作已有脚本的引用，
  *     不回填、不写正文、不级联删除 —— 脚本的生命周期由业务自己掌握（可能被多方共享）。</li>
  * </ul>
- * 两种模式可以在同一个聚合里混用，数据库列格式完全一致，因此存量字段可以逐表迁移。
+ * 三种模式可以在同一个聚合里混用，数据库列格式完全一致，因此存量字段可以逐表迁移。
  * <p>
  * 写入策略刻意做成「每次都写」：key 已存在就整行覆盖，不做脏检查。
  * 脏检查要靠调用方（仓储/转换器/监听器）在正确时机触发，一旦漏掉就是静默丢数据；
@@ -124,8 +126,12 @@ public class ScriptKeyRefContext {
     /**
      * 扫描目标对象（含子对象与集合元素）上的脚本字段并持久化。
      * <p>
-     * 只有 CONTENT 模式会写库；KEY 模式做两件事：把引用到的草稿晋升为正式脚本，
-     * 再按 {@link #setKeyStrict(boolean)} 决定是否校验引用存在。
+     * 处理 KEY 与 REF 两种模式：KEY 模式把引用到的草稿晋升为正式脚本，
+     * 再按 {@link #setKeyStrict(boolean)} 决定是否校验引用存在；REF 模式写入脚本行并回填 key。
+     * <p>
+     * CONTENT（String 正文）模式不在这里处理：它的 key 需要从业务行的旧列值取回，
+     * 只有 Hibernate 拦截器能同时看到「旧列值」与「新正文」，见
+     * {@link #persistContent(String, String, String)}。
      *
      * @param target 业务对象（聚合根）
      */
@@ -137,8 +143,61 @@ public class ScriptKeyRefContext {
                 validateKeyReference(field);
                 continue;
             }
+            if (field.isContentMode()) {
+                log.debug("CONTENT 模式字段需要历史 key, 跳过对象图通用持久化: {}, 请走实体拦截器", field.describe());
+                continue;
+            }
             persist(field.metaType(), field.ref());
         }
+    }
+
+    /**
+     * 持久化 CONTENT 模式字段：有历史 key 就覆盖正文，没有就新建。
+     * <p>
+     * 「历史 key」由调用方提供 —— 在 JPA 路径上它就是这一行业务行原来的列值
+     * （{@code ScriptEntityInterceptor} 通过 {@code ScriptRowAccessor} 按主键回查得到；
+     * 拦截器的 {@code previousState} 里是转换后的正文，拿不到 key）。
+     * 这样字段里不必携带 key，而 key 也不会因为每次保存而漂移。
+     * <p>
+     * 历史 key 失效（脚本行被删除）时按原 key 重建，而不是换一个新 key：
+     * 业务侧与外部系统记着的 key 永远有效。
+     *
+     * @param metaType   元信息类型，可为 null
+     * @param historyKey 历史 key，为新对象时传 null
+     * @param content    脚本正文
+     * @return 保存后的脚本引用（key 非空）
+     */
+    public ScriptKeyRef persistContent(String metaType, String historyKey, String content) {
+        String normalized = content == null ? "" : content;
+        if (historyKey == null || historyKey.isBlank()) {
+            ScriptKeyRef ref = ScriptKeyRef.of(normalized);
+            save(metaType, ref);
+            log.debug("CONTENT 模式新建脚本完成, metaType:{}, key:{}", metaType, ref.key());
+            return ref;
+        }
+        ScriptKeyRef ref = ScriptKeyRef.of(historyKey, normalized);
+        if (!repository().updateContent(metaType, ref)) {
+            // 行不在了（被巡检/人工清掉）：按原 key 重建，业务侧持有的 key 不失效
+            log.warn("CONTENT 模式历史 key 对应的脚本行不存在, 按原 key 重建, metaType:{}, key:{}", metaType, historyKey);
+            repository().save(metaType, ref);
+        }
+        evictAndBroadcast(historyKey);
+        log.debug("CONTENT 模式覆盖完成, metaType:{}, key:{}", metaType, historyKey);
+        return ref;
+    }
+
+    /**
+     * 读取脚本正文（key 失效时降级为空串，不抛异常）
+     *
+     * @param key 脚本 key，可为 null
+     * @return 脚本正文，key 为空或脚本不存在时返回空串
+     */
+    public String contentOf(String key) {
+        if (key == null || key.isBlank()) {
+            return "";
+        }
+        ScriptKeyRef ref = load(key);
+        return ref == null || ref.content() == null ? "" : ref.content();
     }
 
     /**
@@ -286,16 +345,17 @@ public class ScriptKeyRefContext {
     }
 
     /**
-     * 删除目标对象（含子对象与集合元素）上 CONTENT 模式脚本字段对应的脚本。
+     * 删除目标对象（含子对象与集合元素）上 REF 模式脚本字段对应的脚本。
      * <p>
      * KEY 模式是「引用」，不在这里删除：同一个 key 可能被多个业务对象共享，
-     * 脚本生命周期由业务自己掌握。
+     * 脚本生命周期由业务自己掌握。CONTENT 模式的字段里没有 key，
+     * 由拦截器带着历史 key 直接调 {@link #delete(String)}。
      *
      * @param target 业务对象（聚合根）
      */
     public void delete(Object target) {
         for (ScriptRefField field : ScriptRefFieldScanner.scan(target)) {
-            if (field.isContentMode()) {
+            if (field.isRefMode()) {
                 delete(field.ref().key());
             }
         }

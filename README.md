@@ -3,8 +3,10 @@
 [![CI](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml/badge.svg)](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/codingapi/springboot-script/branch/main/graph/badge.svg)](https://codecov.io/gh/codingapi/springboot-script)
 
-面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦，
-支持「字段值是正文」与「字段值是 key」两种形态逐字段共存，存量代码可以零改动接入。
+面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦。
+脚本字段有三种模式：值是 key（`KEY`）、值是正文（`CONTENT`）、值对象同时携带正文与 key（`REF`）——
+逐字段声明、可在同一聚合里混用，数据库列始终存 key，模式之间互换不改表、不洗数据；
+存量代码用 `KEY` 即可零改动接入。
 
 对应议题：[codingapi/springboot-script#1](https://github.com/codingapi/springboot-script/issues/1)，
 设计来源：[codingapi/springboot-framework#236](https://github.com/codingapi/springboot-framework/issues/236)。
@@ -24,7 +26,7 @@
 |---|---|
 | `GroovyScript` 一个对象承担三件事 | `ScriptMetadata`（类型约束，按 `type` 索引）+ `ScriptKeyRef`（正文，按 `key` 索引） |
 | 必须有脚本才有元数据 | `ScriptMetadata` 独立定义，一个脚本都没建也能拿到类型约束 |
-| 字段只能是 `String`（存 key） | `String`（KEY）与 `ScriptKeyRef`（CONTENT）逐字段可选 |
+| 字段只能是 `String`（存 key） | `String`（KEY / CONTENT）与 `ScriptKeyRef`（REF）逐字段可选 |
 | 编辑器自造临时 key，`GroovyScript#temp()` | 新建由框架生成 key，无临时态 |
 | `strategy` 包三种动态扩展，入参是 `GroovyScript` | 不再提供扫描期扩展点，元数据统一由 `ScriptMetadataProvider` 显式定义 |
 
@@ -33,11 +35,11 @@
 | 模块 | 职责 | 说明 |
 |---|---|---|
 | `springboot-script-annotation` | 注解与编辑器 schema 模型 | 业务代码基本只需要用到这里的注解 |
-| `springboot-script-framework` | 值对象、schema 生成器、上下文、执行器、缓存 | 不依赖 Spring Boot 自动装配，纯能力 |
-| `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、元数据注册器 | 持久化与生命周期挂载，不参与装配 |
+| `springboot-script-framework` | 值对象、schema 生成器、上下文、执行器、缓存 | 纯能力层，不含 JPA，不依赖自动装配 |
+| `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、属性转换器、元数据注册器 | 持久化与生命周期挂载，不参与装配 |
 | `springboot-script-interface` | REST 接口（元数据、正文读写、校验、试运行） | 仅 Web 应用生效，可关闭 |
 | `springboot-script-starter` | **全部自动装配**：`@AutoConfiguration`、`@ConfigurationProperties`、`AutoConfiguration.imports` | 业务引入这一个即可 |
-| `examples` | 两个可运行示例（KEY / CONTENT）+ 一套共享的 React 脚本维护台 | 不发布，兼作 API 契约测试 |
+| `examples` | 三个可运行示例（KEY / CONTENT / REF，各一个应用）+ 一套共享的 React 脚本维护台 | 不发布，兼作 API 契约测试 |
 
 **装配只在 starter**：`infra` 与 `interface` 只提供能力（Bean 的**实现**），不提供
 `@AutoConfiguration`、`@ConfigurationProperties` 和 `META-INF/spring/...imports`。
@@ -64,8 +66,8 @@ JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成�
 ## 三、快速开始
 
 > 想先看到东西跑起来，直接跳 [`examples/`](examples/README.md)：
-> `legacy-example`（KEY）与 `modern-example`（CONTENT）各是一个完整应用，**端口都是 8090**，
-> 同一时刻只能起一个（要并行就 `-Dspring-boot.run.arguments=--server.port=8091`）。
+> `key-example`（KEY）/ `content-example`（CONTENT）/ `ref-example`（REF）各是一个完整应用，
+> **端口都是 8090**，同一时刻只能起一个（要并行就 `-Dspring-boot.run.arguments=--server.port=8091`）。
 > 打开 `http://localhost:8090/` 就是脚本维护台，可以在新旧接口之间切换着看同一批脚本。
 > 界面是 React 19 + TypeScript + Vite（源码 `examples/script-console`），构建产物随 jar 一起发布，
 > 也可以用 `npm run dev` 单独起前端开发。
@@ -104,8 +106,8 @@ create table t_script_key (
 取值由枚举 `ScriptStatus` 定义，落库形态是枚举名（`ScriptStatus.READY.name()` / `ScriptStatus.DRAFT.name()`），
 读取用 `ScriptStatus.of(value)` —— 它把 `null` 与空串归为 `READY`，遇到未知值直接抛异常而不是静默降级。
 实体字段声明为 `@Enumerated(EnumType.STRING)`：Hibernate 对枚举默认按序号映射，枚举增删值会让历史行语义全错。
-把建表交给 `ddl-auto` 时，Hibernate 会按枚举生成这一列（H2 / MySQL 上是 `enum('DRAFT','READY')`），
-手工建表用上面的 `varchar(16)` 即可，两者读写互通。
+把建表交给 `ddl-auto` 时，Hibernate 按同一份枚举声明生成状态列；手工建表用上面的 `varchar(16)` 即可，
+两者读写互通（落库值就是 `READY` / `DRAFT` 两个字符串）。
 
 > 只有 `t_script_key` 一张表。脚本元数据**不落库** —— 它由 `ScriptMetadataProvider` 在代码里定义，
 > 启动时收集进内存上下文，没有表结构需要维护。
@@ -173,15 +175,15 @@ ScriptMetadataContext.getInstance().extendSchema("order", schema -> schema.addBi
 
 ### 4. 业务对象与实体
 
-CONTENT 模式（推荐）：业务始终持有正文。
+REF 模式（值对象）：业务始终持有正文，key 跟着正文一起回读。
 
 ```java
 public class Order {
     private long id;
     private String name;
 
-    @GroovyScript(type = "order")
-    private ScriptKeyRef script;      // 值对象，content 不可变
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
+    private ScriptKeyRef script;      // 值对象，content 不可变；不写注解也会按类型推出 REF
 }
 ```
 
@@ -194,7 +196,7 @@ public class OrderEntity {
 
     private String name;
 
-    @GroovyScript(type = "order")
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
     @Convert(converter = ScriptKeyRefConverter.class)
     private ScriptKeyRef script;      // 列里仍然存 key
 }
@@ -209,9 +211,10 @@ public class OrderRepository {
     private final OrderEntityRepository entityRepository;
 
     public void save(Order order) {
-        OrderEntity entity = OrderConvertor.convert(order);   // 普通字段映射
+        OrderEntity entity = OrderConvertor.convert(order);   // 直接搬运引用，不复制值对象
         entityRepository.save(entity);
         order.setId(entity.getId());
+        order.setScript(entity.getScript());   // key 回填在实体持有的那个实例上，写回领域对象
     }
 }
 ```
@@ -233,66 +236,101 @@ orderRepository.save(loaded);
 String result = scriptGateway.invoke("order", loaded.getScript(), null, "lorne");
 ```
 
-## 四、双模字段（CONTENT / KEY）
+## 四、三种脚本字段模式（KEY / CONTENT / REF）
 
 ### 规则
 
 | 字段声明 | 模式 | 字段值 | 落库 | 删除业务对象 | 执行入口 |
 |---|---|---|---|---|---|
-| `ScriptKeyRef script` | CONTENT | 脚本正文 | 写脚本行并回填 key，列里存 key | 级联删除脚本 | `invoke(...)` |
-| `String script` + `@GroovyScript` | KEY | 脚本 key | 原样存 key，不碰脚本表 | **不删除**（引用语义） | `invokeKey(...)` |
+| `String script` + `@GroovyScript` | `KEY` | 脚本 key | 原样存 key，不碰脚本表 | **不删除**（引用语义） | `invokeKey(...)` |
+| `String script` + `mode = CONTENT` | `CONTENT` | 脚本正文 | 拦截器把 key 写回列，并写脚本行 | 级联删除脚本 | `invoke(metaType, content, ...)` |
+| `ScriptKeyRef script` | `REF` | key + 正文 | 转换器落 key，拦截器写脚本行 | 级联删除脚本 | `invoke(metaType, ref, ...)` |
 
 不加注解的 `String` 字段不会被识别为脚本，普通字符串不受影响。
+三种模式在数据库层面完全同构（都是存 key 的 `varchar`），所以同一个聚合里可以混用，
+也可以按表、按模块逐步迁移。
 
 ```java
 public class LegacyOrder {
 
-    @GroovyScript(type = "order")                        // KEY：存量写法
+    @GroovyScript(type = "order")                        // KEY：存量写法，值就是 key
     private String script;
 
     @GroovyScript(type = "order", mode = ScriptMode.CONTENT)
-    private ScriptKeyRef contentScript;                  // CONTENT：新写法
+    @Convert(converter = ScriptContentConverter.class)
+    private String bodyScript;                           // CONTENT：值就是正文
+
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
+    @Convert(converter = ScriptKeyRefConverter.class)
+    private ScriptKeyRef refScript;                      // REF：值对象，正文 + key
 }
 ```
 
-两个字段在数据库层面完全同构（都是存 key 的 `varchar`），所以同一个聚合里可以混用，
-也可以按表、按模块逐步迁移。
+### CONTENT 与 REF 的差别：key 谁持有
+
+两者落库结果一致，区别只在**保存时能不能拿到历史 key**：
+
+- `REF`：key 就在值对象里，保存时直接搬运，一次查询都不多；
+- `CONTENT`：字段里只有正文，key 不在对象上。保存时先按主键回查这一行当前的列值
+  （就是历史 key），拿到就覆盖同一个 key，拿不到才生成新 key。
+
+所以「更新不换 key」在两种模式下都成立，代价不同：`REF` 是零查询，`CONTENT` 每次保存多一次
+`select <脚本列> from <业务表> where <主键> = ?`。选哪个看约束：
+
+| 你更在意 | 选 |
+|---|---|
+| 字段类型必须保持 `String`（存量 DTO、前端直接绑定、旧代码零改动） | `CONTENT` |
+| 不想多一次查询，或者想完全掌控写入时机 | `REF` |
+| 只持有 key，脚本可能被多个聚合共享 | `KEY` |
+
+CONTENT 模式的实现细节（`docs/design-notes.md` 第 16 节）：
+读方向靠 `ScriptContentConverter` 把 key 换成正文；写方向由拦截器改写 Hibernate 的 state 数组
+（INSERT/UPDATE 用的就是这个数组），历史 key 通过映射元模型定位「表 + 主键列 + 脚本列」后 JDBC 回查。
+读方向放不进拦截器：Hibernate 6 的 `Interceptor#onLoad` 没有调用点。
 
 ### 模式是逐字段的，且可以随时互换
 
 | 方向 | 改动 | 是否需要改表 / 洗数据 |
 |---|---|---|
-| `String`（KEY）→ `ScriptKeyRef`（CONTENT） | 字段类型改掉，加 `@Convert` | **不需要**，列里本来就是 key，读出来 `load(key)` 得到正文 |
-| `ScriptKeyRef`（CONTENT）→ `String`（KEY） | 去掉 `@Convert`，类型改 `String` | **不需要**，业务侧直接拿到 key |
+| `KEY` → `REF` | 类型改 `ScriptKeyRef`，加 `@Convert(ScriptKeyRefConverter.class)` | **不需要**，列里本来就是 key |
+| `KEY` → `CONTENT` | 加 `@Convert(ScriptContentConverter.class)` + `mode = CONTENT` | **不需要**，列里本来就是 key |
+| `REF` → `KEY` | 去掉 `@Convert`，类型改 `String` | **不需要**，业务侧直接拿到 key |
+| `CONTENT` → `REF` | 换转换器、换类型 | **不需要** |
 
-这是双模最有价值的地方：迁移不是「数据迁移」，只是「字段声明迁移」。
+这是三种模式最有价值的地方：迁移不是「数据迁移」，只是「字段声明迁移」。
 
 ### 模式与类型冲突一律 fail-fast
 
 | 声明 | 结果 |
 |---|---|
-| `@GroovyScript(mode = KEY)` 打在 `ScriptKeyRef` 上 | 启动失败：`mode = KEY` 要求 `String` |
-| `@GroovyScript(mode = CONTENT)` 打在 `String` 上 | 启动失败：`CONTENT` 需要值对象携带 key |
+| `mode = KEY` / `mode = CONTENT` 打在 `ScriptKeyRef` 上 | 启动失败：要求 `String` |
+| `mode = REF` 打在 `String` 上 | 启动失败：`REF` 要求 `ScriptKeyRef` |
 | `@GroovyScript` 打在 `Integer` 等类型上 | 启动失败：字段类型不支持 |
-| `@GroovyScript` 打在 `String` 上 | 合法，KEY 模式 |
+| `@GroovyScript` 打在 `String` 上 | 合法，`mode` 默认值为 `KEY` |
+
+`String` 上 `KEY` 与 `CONTENT` 类型完全一样，**没有「自动推断」这回事**，所以用 `CONTENT` 必须显式写
+`mode = ScriptMode.CONTENT`；不写就是默认的 `KEY`，与存量语义一致。
+反过来，在 `ScriptKeyRef` 字段上想声明 `type` 又省略 `mode` 是不行的（默认 `KEY` 与类型冲突，启动即失败）——
+要么写 `mode = ScriptMode.REF`，要么干脆不写注解（类型本身就能推出 `REF`）。
 
 校验发生在应用启动阶段（`ScriptMetadataRegistrar` 遍历 JPA 元模型），不等到运行时第一次保存。
 
-### 执行：一个入口搞定两种模式
+### 执行：按模式挑入口
 
 ```java
-// CONTENT
-scriptGateway.invoke("order", order.getScript(), binds, args);
+// REF
+scriptGateway.invoke("order", order.getRefScript(), binds, args);
+
+// CONTENT：字段里就是正文
+scriptGateway.invoke("order", order.getBodyScript(), binds, args);
 
 // KEY：正文由框架按 key 取回（走缓存）
 scriptGateway.invokeKey("order", order.getScript(), binds, args);
-
-// 迁移期推荐：字段类型换了，调用点不用改
-scriptGateway.invokeField("order", order.getScript(), binds, args);
 ```
 
-`invokeKey` 对「key 为空」返回 `null`（没配脚本），对「key 非空但库里没有」抛异常
-（脚本丢了），两种情况语义不同，不混在一起。
+`String` 字段无法从值本身区分 `CONTENT` 与 `KEY`，`invokeField` 一律按 `KEY` 处理 ——
+CONTENT 字段请显式调用「按正文执行」的那个重载。`invokeKey` 对「key 为空」返回 `null`（没配脚本），
+对「key 非空但库里没有」抛异常（脚本丢了），两种情况语义不同，不混在一起。
 
 ## 五、生命周期
 
@@ -300,9 +338,10 @@ scriptGateway.invokeField("order", order.getScript(), binds, args);
 
 | 触发 | 行为 |
 |---|---|
-| `insert` / `update` | 扫对象图上的脚本字段：CONTENT 写脚本行并回填 key；KEY 把引用到的草稿晋升为正式脚本，并按需校验 |
-| `delete` | CONTENT 字段级联删除脚本；KEY 字段不删 |
-| `select` | 通过 `AttributeConverter` 把列里的 key 读成正文（走 LRU 缓存） |
+| `insert` | REF 写脚本行并回填 key；CONTENT 生成 key、写脚本行并把 key 写回列；KEY 把引用到的草稿晋升为正式脚本，并按需校验 |
+| `update` | 同 insert，CONTENT 先按主键回查历史 key（有就覆盖，没有才新建） |
+| `delete` | REF / CONTENT 级联删除脚本；KEY 字段不删 |
+| `select` | REF / CONTENT 通过 `AttributeConverter` 把列里的 key 读成正文（走 LRU 缓存） |
 
 挂载方式是 Hibernate `Interceptor`（`hibernate.session_factory.interceptor`），
 不是 JPA 实体监听器，也不是 `AttributeConverter` 里写库 —— 后两者在 flush 期间追加的写动作
@@ -343,7 +382,7 @@ orderRepository.save(order);
 
 | 场景 | 怎么走 |
 |---|---|
-| 脚本随业务对象一起写、一起删 | 用 CONTENT，事务天然保证「要么都有、要么都没有」，不需要草稿 |
+| 脚本随业务对象一起写、一起删 | 用 CONTENT / REF，事务天然保证「要么都有、要么都没有」，不需要草稿 |
 | 脚本先暂存、业务对象可能不保存 | 用 `saveDraft`，业务对象落库时自动晋升 |
 | 编辑器多步保存（草稿态可见、发布才生效） | 用 `saveDraft` + `POST /api/script/{key}/publish` |
 
@@ -463,7 +502,7 @@ orderRepository.save(order);
 | 3 | **接口层不用改**：`/api/groovy-script/*` 由兼容层继续提供，前端零改动 |
 | 4 | 旧的 `@GroovyScript String` 字段**先保持不动**（KEY 模式，行为一致），只补 `type` 属性 |
 | 5 | 把旧 `GroovyScript` 里携带的 method/returnType 搬到 `ScriptMetadataProvider` |
-| 6 | 需要的字段逐个改成 `ScriptKeyRef` + `@Convert`，不需要改表 |
+| 6 | 需要的字段逐个改成 `ScriptKeyRef`（REF）或加 `mode = CONTENT`，都不需要改表 |
 | 7 | 执行入口从 `new GroovyScript(key).run(...)` 换成 `scriptGateway.invokeKey/invokeField(...)` |
 | 8 | 前端择机从 `/api/groovy-script/*` 迁到 `/api/script/*`，改完再关 `legacy-api` |
 
@@ -514,8 +553,8 @@ private String script;
 private String script;
 ```
 
-`String` 会被 `ScriptMode.AUTO` 推断成 `KEY`，写不写 `mode = KEY` 行为一样；
-显式写的好处是「以后有人把字段改成 `ScriptKeyRef` 时编译期就报错」，而不是运行期模式冲突。
+`String` 字段不写 `mode` 时默认就是 `KEY`（注解默认值，不存在自动推断模式），
+与旧框架语义完全一致，所以存量代码连 `mode` 都不必加。
 
 **漏写 `type` 的后果是静默的**：写库正常（KEY 只当引用）、启动既不报错也不告警
 （启动校验会直接跳过空 `type` 的字段，`metadata-strict` 也拦不住），
@@ -658,19 +697,20 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
 ## 九、已知边界
 
 1. **批量删除不触发拦截器**：`deleteAllInBatch`、`@Modifying` JPQL 批量删除不会走
-   `Interceptor#onDelete`，CONTENT 脚本会残留。需要补巡检：
+   `Interceptor#onDelete`，CONTENT / REF 脚本会残留。需要补巡检：
 
    ```sql
-   select o.id, o.content_script from t_order o
-   left join t_script_key k on k.id = o.content_script
-   where o.content_script is not null and k.id is null;
+   -- 列名换成你自己的 CONTENT 字段列（示例里叫 script / body_script）
+   select o.id, o.script from t_order o
+   left join t_script_key k on k.id = o.script
+   where o.script is not null and k.id is null;
    ```
 
-2. **共享 key 只适合 KEY 模式**：同一个 key 被多个聚合引用时，CONTENT 的级联删除会把别人的脚本删掉。
-   CONTENT 语义是「脚本从属于聚合」，共享场景请用 KEY 模式。
+2. **共享 key 只适合 KEY 模式**：同一个 key 被多个聚合引用时，CONTENT / REF 的级联删除会把别人的脚本删掉。
+   CONTENT / REF 语义都是「脚本从属于聚合」，共享场景请用 KEY 模式。
 
 3. **KEY 模式下字段里塞正文**：非 strict 时会当 key 原样存下（与旧框架一致），之后执行会「脚本不存在」。
-   要么先保存脚本拿 key，要么直接改成 CONTENT 模式。
+   要么先保存脚本拿 key，要么直接改成 CONTENT / REF 模式。
 
 4. **拦截器是全局单例**：应用自己配了 `hibernate.session_factory.interceptor` 时会被替换并打 WARN，
    需要共存请写委托组合器。
@@ -679,10 +719,10 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    草稿一旦被业务对象引用就永久是正式脚本（KEY 不级联删除），业务对象之后被删也不会退回草稿态；
    需要回收这类脚本只能靠业务侧自己的巡检。
 
-6. **分层待收敛**：`springboot-script-framework` 仍保留 `ScriptKeyRefConverter`（依赖 `jakarta.persistence`，
-   已声明为 `optional`，不会传递给使用方），建议后续下沉到 infra。
-   `springboot-script-annotation` 已经是严格零运行时依赖（只有 `lombok:provided`），
-   父 pom 不再向子模块注入任何依赖，各模块按分层职责显式声明。
+6. **模块分层**：`springboot-script-annotation` 只有注解与 schema 模型，唯一依赖是 `lombok:provided`，
+   零运行时依赖；`springboot-script-framework` 是不含 JPA 的纯能力层（值对象、schema 生成、上下文、执行器、缓存）；
+   `ScriptKeyRefConverter` / `ScriptContentConverter`、实体、JDBC 仓储、Hibernate 拦截器与元数据注册器
+   都在 `springboot-script-infra`，`jakarta.persistence` 只出现在这一层。
    装配全部集中在 `springboot-script-starter`，`infra` / `interface` 只提供实现；
    单独引这两个模块不会自动装配，需要自己 `@Import(ScriptAutoConfiguration.class)` 或声明 Bean。
 
@@ -697,6 +737,10 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    否则表不会被建、实体也不进元模型（启动时会在 `ScriptMetadataRegistrar` 上暴露成「表不存在」）。
    没写 `@EntityScan` 的应用不受影响。
 
+9. **CONTENT 只能走实体拦截器**：`ScriptRepositorySupport`（非 JPA 路径）拿不到「这一行的旧列值」，
+   CONTENT 字段会被跳过（只打 debug 日志），脚本行与列里的 key 都不会被维护。
+   用 CONTENT 就必须保持拦截器开启；KEY / REF 在该路径下正常工作。
+
 ## 十、测试与 CI
 
 ```bash
@@ -704,8 +748,9 @@ mvn clean test                 # 本地：只跑测试
 mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:check 绑在 verify）
 ```
 
-`.github/workflows/ci.yml` 做四件事：编译 → `verify`（测试 + 覆盖率门槛）→ 上传覆盖率与测试报告
-→ Codecov。覆盖率有两道闸门，各管一段：
+`.github/workflows/ci.yml` 两个 job：`Frontend (React)` 校验 `dist` 与源码同步；
+`Build & Test` 依次做编译 → `verify`（测试 + 覆盖率门槛）→ 上传覆盖率与测试报告 → Codecov。
+覆盖率有两道闸门，各管一段：
 
 | 闸门 | 位置 | 管什么 |
 |---|---|---|
@@ -716,43 +761,47 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 它是唯一依赖全部模块、且集成测试都在其中跑的模块，所以只有在这里能统计出
 「infra 的 JDBC 仓储 / 拦截器被 starter 的用例覆盖了多少」—— 各模块自己的报告只看得到本模块的测试。
 
-当前实测（`mvn -P travis clean verify`，两次构建结果一致）：
+当前实测（`mvn -P travis clean verify`）：
 
 | 口径 | 行 | 分支 |
 |---|---|---|
-| jacoco 聚合（`jacoco-aggregate`） | 85.8% | 71.9% |
-| 各模块自身测试（framework / infra / interface / starter） | 52.9% / 75.6% / 83.3% / 100% | 47.1% / 60.9% / 58.3% / 100% |
-| Codecov `codecov/project`（dev 分支读数） | 74.83%（门槛 70%） | — |
+| jacoco 聚合（`jacoco-aggregate`） | 84.6% | 70.0% |
+| 各模块自身测试（framework / infra / interface / starter） | 51.1% / 63.1% / 83.3% / 100% | 45.1% / 48.0% / 58.3% / 100% |
+| Codecov `codecov/project` | 以 CI 读数为准（门槛 70%） | — |
 
 jacoco 与 Codecov 数字不同是口径差异：Codecov 把「部分覆盖（partial）」的行算作未覆盖，
 jacoco 只要有任一指令执行就算覆盖。门槛按 Codecov 的口径设，否则会天天红。
 
-用例分布（共 141 例）：framework 45 / infra 31 / interface 16 / starter 42 / examples 7。
+用例分布（共 171 例）：framework 49 / infra 41 / interface 16 / starter 53 / examples 12。
 
 覆盖范围：
 
-- framework（45 例）：`ScriptStatus` 枚举语义（落库值 / `of()` 归一 / 未知值抛错）、
-  双模字段识别与模式冲突 fail-fast、对象图扫描（父类 / 子对象 / 集合 / 环形 / 浅扫描）、
+- framework（49 例）：`ScriptStatus` 枚举语义（落库值 / `of()` 归一 / 未知值抛错）、
+  三模字段识别（KEY / CONTENT / REF 混用）与模式冲突 fail-fast、对象图扫描（父类 / 子对象 / 集合 / 环形 / 浅扫描 / 按声明取字段）、
   正文缓存命中与写入删除后的失效、跨实例失效广播失败不影响写入、
   元数据上下文的注册 / 查询 / 清空 / 运行期 `extend`、
   `ScriptMetadataContext#schema` 的按需构建（每次现算、补丁重放、改元数据后 schema 自动跟随）、
   `GroovyMetadataScanner.scan(ScriptMetadata)` 的注解字段展开
   （只收标注字段 / 嵌套展开 / 容器只给形状 / 环形去重 / JDK 类型不展开）；
-- infra（31 例）：JDBC 仓储的 upsert / 草稿 / 晋升 / 过期清理 / 并发插入回退 / 空正文兜底、
-  拦截器的两套重载（`Object` 与 `Serializable` 签名）与删除失败传播、
+- infra（41 例）：JDBC 仓储的 upsert / 草稿 / 晋升 / 过期清理 / 并发插入回退 / 空正文兜底、
+  拦截器的两套重载（`Object` 与 `Serializable` 签名）、CONTENT 模式的插入写 key / 更新复用历史 key /
+  历史 key 失效按原 key 重建 / 清空正文解绑 / 删除级联 / 未注册读取口时 fail-fast、删除失败传播、
+  `ScriptContentConverter` 的读方向换值与缺失降级、
   元数据注册器（provider 收集 / 空返回 / 空 type / type 重复 / 重复执行幂等 / 字段引用校验）、
   `ScriptRepositorySupport` 的写入与删除；
-- starter（42 例）：引入 starter 后的端到端行为 —— CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/
-  严格校验、双模混用、草稿创建/编辑/引用晋升/过期清理、`ScriptRepositorySupport` 处理嵌套与环、
+- starter（53 例）：引入 starter 后的端到端行为 —— CONTENT 新建 / 重载回正文 / 更新复用历史 key / 清空正文解绑 /
+  脚本行被删后按原 key 重建 / 删除级联、REF 新建与删除、KEY 不建脚本/不级联/按 key 执行/严格校验、三模混用、
+  草稿创建/编辑/引用晋升/过期清理、`ScriptRepositorySupport` 处理嵌套与环、
   执行（声明方法 / 网关入口 / binds 注入 / 未声明方法退化为 run / 元数据缺失与空正文 fail-fast / 编译校验）、
   元数据注册（多类型 / 重复注册幂等 / 未声明 type 取不到）、
   `AutoConfigurationPackages` 注册（框架实体包与仓储包被追加、业务包不被覆盖）、
   拦截器装配（无拦截器时注册、已有拦截器时替换并告警）、
+  启动注册的三种降级（无 JPA / 无 SessionFactory / 非 Hibernate 实现都不影响启动）、
   Web 装配（四个接口 Bean 是否就位、`legacy-api` / `web.enable` 两个开关、
   无 `ScriptExecutor` 时不装配、业务方声明同名 Bean 时以业务方的为准）；
 - interface（16 例）：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射；
-- examples（7 例）：同时是**示例的验收**与**API 的契约测试**（legacy 3 例 / modern 4 例）——
+- examples（12 例）：同时是**示例的验收**与**API 的契约测试**（key 3 例 / content 5 例 / ref 4 例）——
   断言的是「照抄这个工程的写法能不能跑通」，所以框架改了签名它们会先红。
   示例通过 `jacoco.skip=true` 排除在覆盖率口径外（演示代码不该参与框架的分母）。
 

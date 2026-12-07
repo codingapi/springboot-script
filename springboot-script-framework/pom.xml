@@ -54,13 +54,6 @@
              <artifactId>springboot-starter</artifactId>
          </dependency>
 
-         <!-- ScriptKeyRefConverter 的编译期依赖；optional 保证不向使用方传递 JPA -->
-         <dependency>
-             <groupId>jakarta.persistence</groupId>
-             <artifactId>jakarta.persistence-api</artifactId>
-             <optional>true</optional>
-         </dependency>
-
          <dependency>
              <groupId>org.projectlombok</groupId>
              <artifactId>lombok</artifactId>
