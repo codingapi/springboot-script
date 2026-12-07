@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 脚本元数据定义 —— 与 KEY 示例的唯一差别是绑定类型是 CONTENT 模式的 {@link Order}。
+ * 脚本元数据定义 —— 与 KEY 示例的唯一差别是绑定类型是 REF 模式的 {@link Order}。
  * <p>
  * 两个示例的 type 都叫 {@code order}、方法都叫 {@code execute}，
  * 但脚本正文可以完全一样：执行时注入什么对象由元数据决定，与字段声明方式无关。
@@ -25,7 +25,7 @@ public class OrderScriptMetadataProvider implements ScriptMetadataProvider {
         return List.of(ScriptMetadata.builder("order")
                 .method("execute")
                 .returnType(String.class)
-                .description("订单结算脚本（CONTENT 模式示例）")
+                .description("订单结算脚本（REF 模式示例）")
                 .binds(Map.of("order", Order.class))
                 .requests(Map.of("operator", String.class))
                 .build());

@@ -1,6 +1,7 @@
 package com.codingapi.script.domain;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -13,7 +14,7 @@ public class OrderLine {
 
     private String title;
 
-    @GroovyScript(type = "orderLine")
+    @GroovyScript(type = "orderLine", mode = ScriptMode.REF)
     private ScriptKeyRef note;
 
     private Order order;

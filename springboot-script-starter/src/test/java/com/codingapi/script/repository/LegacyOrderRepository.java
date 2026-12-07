@@ -8,7 +8,7 @@ import org.springframework.stereotype.Repository;
 
 /**
  * 存量风格的业务仓储：依然没有任何脚本代码
- * —— KEY 字段原样落库，CONTENT 字段由拦截器补 key。
+ * —— KEY 字段原样落库，REF 字段由转换器换成 key，CONTENT 字段由拦截器补 key。
  */
 @Repository
 @AllArgsConstructor
@@ -21,7 +21,8 @@ public class LegacyOrderRepository {
         entity.setId(order.getId());
         entity.setName(order.getName());
         entity.setScript(order.getScript());
-        entity.setContentScript(order.getContentScript());
+        entity.setRefScript(order.getRefScript());
+        entity.setBodyScript(order.getBodyScript());
         legacyOrderEntityRepository.save(entity);
         order.setId(entity.getId());
     }
@@ -35,7 +36,8 @@ public class LegacyOrderRepository {
         order.setId(entity.getId());
         order.setName(entity.getName());
         order.setScript(entity.getScript());
-        order.setContentScript(entity.getContentScript());
+        order.setRefScript(entity.getRefScript());
+        order.setBodyScript(entity.getBodyScript());
         return order;
     }
 

@@ -28,12 +28,12 @@ public class Order {
     private int quantity;
 
     /**
-     * CONTENT 模式。
+     * REF 模式。
      * <p>
      * 值对象不可变：改正文必须 {@code change(content)} 换一个新实例。
      * 这不是风格偏好 —— Hibernate 对带 {@code AttributeConverter} 的属性靠 equals 做脏检查，
      * 原地改字段会让新旧值是同一个引用，被判定为「未变更」而漏掉 UPDATE。
      */
-    @GroovyScript(type = "order", mode = ScriptMode.CONTENT)
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
     private ScriptKeyRef script;
 }

@@ -1,6 +1,7 @@
 package com.codingapi.example.modern.infra;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.convert.ScriptKeyRefConverter;
 import com.codingapi.script.domain.ScriptKeyRef;
 import jakarta.persistence.Convert;
@@ -13,7 +14,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * CONTENT 模式的实体。
+ * REF 模式的实体。
  * <p>
  * 和 KEY 模式的实体相比只多了一个 {@code @Convert}：
  * 转换器负责「字段值 ↔ key」双向映射，读的时候顺便按 key 把正文取回来（走缓存）。
@@ -33,7 +34,7 @@ public class OrderEntity {
 
     private int quantity;
 
-    @GroovyScript(type = "order")
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
     @Convert(converter = ScriptKeyRefConverter.class)
     private ScriptKeyRef script;
 }

@@ -5,33 +5,35 @@ import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.domain.ScriptKeyRef;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.springframework.util.ReflectionUtils;
 
+import java.lang.reflect.Field;
 import java.util.List;
 
 /**
- * 扫描器：父类型字段、子对象、集合元素、环形引用、双模字段识别
+ * 扫描器：父类型字段、子对象、集合元素、环形引用、三模字段识别
  */
 public class ScriptRefFieldScannerTest {
 
     static class Base {
-        @GroovyScript(type = "base")
+        @GroovyScript(type = "base", mode = ScriptMode.REF)
         ScriptKeyRef baseScript;
     }
 
     static class Order extends Base {
-        @GroovyScript(type = "order")
+        @GroovyScript(type = "order", mode = ScriptMode.REF)
         ScriptKeyRef script;
         Line line;
     }
 
     static class Line {
-        @GroovyScript(type = "line")
+        @GroovyScript(type = "line", mode = ScriptMode.REF)
         ScriptKeyRef note;
         Order order;          // 反向引用，制造环形
     }
 
     static class Aggregate {
-        @GroovyScript(type = "aggregate")
+        @GroovyScript(type = "aggregate", mode = ScriptMode.REF)
         ScriptKeyRef script;
         Line line;
         List<Line> lines;
@@ -42,14 +44,17 @@ public class ScriptRefFieldScannerTest {
     }
 
     /**
-     * 双模混用：同一个对象里 KEY 与 CONTENT 字段共存
+     * 三模混用：同一个对象里 KEY / CONTENT / REF 字段共存
      */
     static class Mixed {
         @GroovyScript(type = "legacy")
         String keyScript;
 
-        @GroovyScript(type = "order")
-        ScriptKeyRef contentScript;
+        @GroovyScript(type = "order", mode = ScriptMode.CONTENT)
+        String bodyScript;
+
+        @GroovyScript(type = "order", mode = ScriptMode.REF)
+        ScriptKeyRef refScript;
     }
 
     /**
@@ -84,11 +89,29 @@ public class ScriptRefFieldScannerTest {
     }
 
     /**
-     * CONTENT 模式声明在字符串上，值对象才能携带 key
+     * CONTENT 模式声明在字符串上：合法，值就是正文
      */
     static class ContentModeOnString {
         @GroovyScript(mode = ScriptMode.CONTENT)
         String script;
+    }
+
+    /**
+     * REF 模式声明在字符串上，值对象才能携带 key
+     */
+    static class RefModeOnString {
+        @GroovyScript(mode = ScriptMode.REF)
+        String script;
+    }
+
+    /**
+     * 值对象字段上只写了 type、省略 mode：注解默认值是 KEY，与类型冲突
+     * <p>
+     * 这正是「取消自动推断」带来的唯一写法限制，失败信息必须能指路。
+     */
+    static class TypeOnlyOnRef {
+        @GroovyScript(type = "order")
+        ScriptKeyRef script;
     }
 
     static class Plain {
@@ -175,26 +198,36 @@ public class ScriptRefFieldScannerTest {
     }
 
     @Test
-    public void scan_shouldRecognizeKeyAndContentModeInOneObject() {
+    public void scan_shouldRecognizeThreeModesInOneObject() {
         Mixed target = new Mixed();
         target.keyScript = "legacy-key";
-        target.contentScript = ScriptKeyRef.of("println 1");
+        target.bodyScript = "println 'body'";
+        target.refScript = ScriptKeyRef.of("println 'ref'");
 
         List<ScriptRefField> fields = ScriptRefFieldScanner.scan(target);
 
-        Assertions.assertEquals(2, fields.size());
+        Assertions.assertEquals(3, fields.size());
 
         ScriptRefField keyField = fields.stream()
                 .filter(ScriptRefField::isKeyMode).findFirst().orElseThrow();
         Assertions.assertEquals("legacy-key", keyField.key());
         Assertions.assertNull(keyField.ref());
+        Assertions.assertNull(keyField.content());
         Assertions.assertEquals("legacy", keyField.metaType());
 
         ScriptRefField contentField = fields.stream()
                 .filter(ScriptRefField::isContentMode).findFirst().orElseThrow();
-        Assertions.assertEquals("println 1", contentField.ref().content());
+        Assertions.assertEquals("println 'body'", contentField.content());
         Assertions.assertNull(contentField.key());
+        Assertions.assertNull(contentField.ref());
         Assertions.assertEquals("order", contentField.metaType());
+
+        ScriptRefField refField = fields.stream()
+                .filter(ScriptRefField::isRefMode).findFirst().orElseThrow();
+        Assertions.assertEquals("println 'ref'", refField.ref().content());
+        Assertions.assertNull(refField.key());
+        Assertions.assertNull(refField.content());
+        Assertions.assertEquals("order", refField.metaType());
     }
 
     @Test
@@ -239,12 +272,61 @@ public class ScriptRefFieldScannerTest {
     }
 
     @Test
-    public void scan_shouldFailFastOnContentModeWithStringType() {
+    public void scan_shouldSupportContentModeOnString() {
         ContentModeOnString target = new ContentModeOnString();
+        target.script = "println 1";
+
+        List<ScriptRefField> fields = ScriptRefFieldScanner.scan(target);
+
+        Assertions.assertEquals(1, fields.size());
+        Assertions.assertTrue(fields.get(0).isContentMode());
+        Assertions.assertEquals(ScriptMode.CONTENT, fields.get(0).mode());
+        Assertions.assertEquals("println 1", fields.get(0).content());
+    }
+
+    @Test
+    public void scan_shouldFailFastOnRefModeWithStringType() {
+        RefModeOnString target = new RefModeOnString();
         target.script = "println 1";
 
         IllegalStateException exception = Assertions.assertThrows(IllegalStateException.class,
                 () -> ScriptRefFieldScanner.scan(target));
         Assertions.assertTrue(exception.getMessage().contains("必须是 ScriptKeyRef"));
+    }
+
+    /**
+     * 值对象字段省略 mode：默认 KEY 与类型冲突，且提示里要给出「怎么写才对」
+     */
+    @Test
+    public void scan_shouldFailFastOnValueObjectWithoutMode() {
+        TypeOnlyOnRef target = new TypeOnlyOnRef();
+        target.script = ScriptKeyRef.of("println 1");
+
+        IllegalStateException exception = Assertions.assertThrows(IllegalStateException.class,
+                () -> ScriptRefFieldScanner.scan(target));
+        Assertions.assertTrue(exception.getMessage().contains("必须是 String"));
+        Assertions.assertTrue(exception.getMessage().contains("mode = ScriptMode.REF"));
+    }
+
+    /**
+     * 不写注解的值对象字段按类型推断为 REF（唯一保留的推断场景）
+     */
+    @Test
+    public void resolveMode_shouldInferRefForUnannotatedValueObject() {
+        Field field = ReflectionUtils.findField(Unannotated.class, "script");
+
+        Assertions.assertNotNull(field);
+        Assertions.assertEquals(ScriptMode.REF, ScriptRefFieldScanner.resolveMode(field));
+    }
+
+    /**
+     * String 字段不写 mode 时默认 KEY：不会因为「类型是 String」就猜成 CONTENT
+     */
+    @Test
+    public void resolveMode_shouldDefaultToStringKey() {
+        Field field = ReflectionUtils.findField(Mixed.class, "keyScript");
+
+        Assertions.assertNotNull(field);
+        Assertions.assertEquals(ScriptMode.KEY, ScriptRefFieldScanner.resolveMode(field));
     }
 }

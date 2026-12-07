@@ -65,7 +65,7 @@ public class OrderDemoController {
     /**
      * 改脚本：{@code change} 返回新实例，key 保持不变。
      * <p>
-     * 这里能看到 CONTENT 模式的一个差异：旧正文会随着脚本行被整行覆盖，
+     * 这里能看到 REF 模式的一个差异：旧正文会随着脚本行被整行覆盖，
      * 不会像 KEY 模式那样留下一条没人引用的孤儿脚本（那个 key 可能还被别的对象引用着）。
      */
     @PutMapping("/{id}/script")
@@ -84,7 +84,7 @@ public class OrderDemoController {
     }
 
     /**
-     * 执行脚本：{@code invokeField} 自动识别 CONTENT，取字段里的正文。
+     * 执行脚本：{@code invokeField} 自动识别 REF，取值对象里的正文。
      * <p>
      * 用这个入口而不是 {@code invoke(...)} 是刻意的：将来字段改回 {@code String}（KEY），
      * 这一行不用动。
@@ -102,12 +102,12 @@ public class OrderDemoController {
 
     @DeleteMapping("/{id}")
     public void delete(@PathVariable long id) {
-        // CONTENT 模式：删除业务对象会级联删除脚本行（KEY 模式不会）
+        // REF 模式：删除业务对象会级联删除脚本行（KEY 模式不会）
         orderRepository.delete(id);
     }
 
     /**
-     * 业务对象视图。CONTENT 模式能直接把正文给出去，不需要前端再按 key 回查。
+     * 业务对象视图。REF 模式能直接把正文给出去，不需要前端再按 key 回查。
      */
     public record OrderVO(long id, String name, int quantity, String scriptKey, String content, String scriptType) {
 

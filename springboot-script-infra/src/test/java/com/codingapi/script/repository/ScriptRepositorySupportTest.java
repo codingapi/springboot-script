@@ -1,6 +1,7 @@
 package com.codingapi.script.repository;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.domain.ScriptKeyRef;
 import org.junit.jupiter.api.AfterEach;
@@ -17,7 +18,7 @@ import java.util.Map;
 public class ScriptRepositorySupportTest {
 
     static class ContentEntity {
-        @GroovyScript(type = "order")
+        @GroovyScript(type = "order", mode = ScriptMode.REF)
         private ScriptKeyRef script;
     }
 

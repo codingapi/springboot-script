@@ -1,6 +1,7 @@
 package com.codingapi.script.entity;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.convert.ScriptKeyRefConverter;
 import com.codingapi.script.domain.ScriptKeyRef;
 import jakarta.persistence.*;
@@ -25,7 +26,7 @@ public class OrderEntity {
      * 这里的注解是可选的，只用于告诉框架「这个字段的脚本属于哪个 type」；
      * 不加注解时脚本照样落库，只是 meta_type 为空。
      */
-    @GroovyScript(type = "order")
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
     @Convert(converter = ScriptKeyRefConverter.class)
     private ScriptKeyRef script;
 

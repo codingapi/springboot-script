@@ -75,7 +75,7 @@ public class OrderDemoController {
     /**
      * 换脚本：旧脚本不会被删除（KEY 是引用语义，可能还有别的对象引用它）。
      * <p>
-     * CONTENT 模式在同样场景下会级联删除旧正文，这是两种模式最实质的差别之一。
+     * CONTENT / REF 模式下换正文是覆盖同一个 key 的那一行，既不留孤儿脚本，也不会换 key。
      */
     @PutMapping("/{id}/script")
     public ResponseEntity<OrderVO> changeScript(@PathVariable long id, @RequestBody ChangeScriptRequest request) {

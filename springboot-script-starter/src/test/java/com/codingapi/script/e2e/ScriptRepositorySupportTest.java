@@ -1,6 +1,7 @@
 package com.codingapi.script.e2e;
 
 import com.codingapi.script.annotation.GroovyScript;
+import com.codingapi.script.annotation.ScriptMode;
 import com.codingapi.script.domain.ScriptKeyRef;
 import com.codingapi.script.repository.ScriptRepositorySupport;
 import org.junit.jupiter.api.Assertions;
@@ -21,7 +22,7 @@ public class ScriptRepositorySupportTest {
 
     static class Note {
 
-        @GroovyScript(type = "note")
+        @GroovyScript(type = "note", mode = ScriptMode.REF)
         private ScriptKeyRef content;
 
         private NoteDetail detail;
@@ -29,7 +30,7 @@ public class ScriptRepositorySupportTest {
 
     static class NoteDetail {
 
-        @GroovyScript(type = "noteDetail")
+        @GroovyScript(type = "noteDetail", mode = ScriptMode.REF)
         private ScriptKeyRef remark;
 
         private Note note;      // 反向引用

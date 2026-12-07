@@ -16,15 +16,17 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 脚本字段扫描器（支持 CONTENT / KEY 双模）。
+ * 脚本字段扫描器（支持 KEY / CONTENT / REF 三模）。
  * <p>
  * 识别规则：
  * <ol>
- *     <li>字段类型是 {@link ScriptKeyRef} → CONTENT 模式，注解可选（类型已表达意图）；</li>
- *     <li>字段类型是 {@code String} 且带 {@code @GroovyScript} → KEY 模式，
+ *     <li>字段类型是 {@link ScriptKeyRef} → REF 模式，注解可选（类型已表达意图）；</li>
+ *     <li>字段类型是 {@code String} 且带 {@code @GroovyScript} → 默认 KEY 模式，
  *     与旧框架 {@code @GroovyScript String} 语义一致；字符串字段不加注解不会被误判为脚本；</li>
- *     <li>注解打在其它类型上、或 {@code mode} 与字段类型冲突（{@code KEY} 配值对象、
- *     {@code CONTENT} 配 String）→ 立即 fail-fast，不留「注解了却收不到值」的静默失效；</li>
+ *     <li>{@code @GroovyScript(mode = CONTENT)} 打在 {@code String} 上 → CONTENT 模式，
+ *     字段值是正文，key 由拦截器从列里回写；</li>
+ *     <li>注解打在其它类型上、或 {@code mode} 与字段类型冲突（{@code KEY}/{@code CONTENT} 配值对象、
+ *     {@code REF} 配 String）→ 立即 fail-fast，不留「注解了却收不到值」的静默失效；</li>
  *     <li>支持父类型声明、子对象、集合元素、Map value 里的脚本字段；</li>
  *     <li>对象图遍历按 <b>对象身份</b> 去重并限制深度，双向关联、自引用、环形聚合都不会无限递归；</li>
  *     <li>不进入 JPA 延迟代理与持久化集合（它们各自有独立的实体回调），避免扫描动作触发懒加载。</li>
@@ -41,6 +43,11 @@ public final class ScriptRefFieldScanner {
      * 类型 → 是否直接声明了脚本字段（浅层判断，用于监听器快速短路）
      */
     private static final Map<Class<?>, Boolean> SCRIPT_FIELD_TYPES = new ConcurrentHashMap<>();
+
+    /**
+     * 类型#模式 → 声明了该模式脚本字段的字段列表（拦截器每次 flush 都要用，缓存在这里）
+     */
+    private static final Map<String, List<Field>> DECLARED_FIELDS = new ConcurrentHashMap<>();
 
     /**
      * 不应被遍历的类型前缀（JDK、容器、框架基础设施）
@@ -86,9 +93,57 @@ public final class ScriptRefFieldScanner {
     }
 
     /**
+     * 按<b>声明</b>找出目标类型（含父类）上的脚本字段，不看字段值。
+     * <p>
+     * {@link #scanShallow(Object)} 会跳过空值字段（空值表示「未配置脚本」，不参与持久化），
+     * 但实体拦截器需要看见「值被清空」这件事 —— 那是一次解除绑定，得把脚本删掉。
+     * 所以拦截器用本方法拿字段，自己决定怎么处理空值。
+     *
+     * @param type 目标类型
+     * @param mode 需要的模式
+     * @return 字段列表（声明顺序），类型没有该模式的字段时返回空列表
+     */
+    public static List<Field> declaredScriptFields(Class<?> type, ScriptMode mode) {
+        if (type == null || mode == null) {
+            return List.of();
+        }
+        return DECLARED_FIELDS.computeIfAbsent(type.getName() + "#" + mode.name(), key -> {
+            List<Field> fields = new ArrayList<>();
+            ReflectionUtils.doWithFields(type, field -> {
+                if (skip(field)) {
+                    return;
+                }
+                if (resolveMode(field) == mode) {
+                    fields.add(field);
+                }
+            });
+            return List.copyOf(fields);
+        });
+    }
+
+    /**
+     * 字段上注解声明的元数据类型
+     *
+     * @param field 字段
+     * @return 元数据类型，未注解或留空时返回 {@code null}
+     */
+    public static String metaType(Field field) {
+        GroovyScript annotation = field.getAnnotation(GroovyScript.class);
+        if (annotation == null || annotation.type().isBlank()) {
+            return null;
+        }
+        return annotation.type();
+    }
+
+    /**
      * 判断单个字段是不是脚本字段，并顺带校验模式与类型是否匹配。
      * <p>
      * 启动期校验用：不读字段值，只验证声明，把错误提前到应用启动阶段。
+     * <p>
+     * {@code ScriptKeyRef} 字段不写注解也能识别（类型即意图，传 {@code null} 让
+     * {@link ScriptMode#resolve} 按类型推断）；{@code String} 字段必须带注解，
+     * 否则会被当成普通字符串 —— 正是因为「不加注解的 String 无法与普通字段区分」，
+     * 这里也不能靠类型给 {@code String} 推断出 {@code CONTENT}。
      *
      * @param field 字段
      * @return 模式；不是脚本字段时返回 {@code null}
@@ -98,7 +153,7 @@ public final class ScriptRefFieldScanner {
         if (annotation == null && field.getType() != ScriptKeyRef.class) {
             return null;
         }
-        ScriptMode declared = annotation == null ? ScriptMode.AUTO : annotation.mode();
+        ScriptMode declared = annotation == null ? null : annotation.mode();
         return ScriptMode.resolve(declared, field.getType(), describe(field));
     }
 
@@ -128,6 +183,14 @@ public final class ScriptRefFieldScanner {
 
     private static String describe(Field field) {
         return field.getDeclaringClass().getName() + "#" + field.getName();
+    }
+
+    /**
+     * 静态字段、transient 字段与编译器生成的字段都不参与脚本处理
+     */
+    private static boolean skip(Field field) {
+        int modifiers = field.getModifiers();
+        return Modifier.isStatic(modifiers) || Modifier.isTransient(modifiers) || field.isSynthetic();
     }
 
     /**
@@ -194,15 +257,24 @@ public final class ScriptRefFieldScanner {
                 Object value = readValue(field, target);
                 GroovyScript annotation = field.getAnnotation(GroovyScript.class);
                 String metaType = metaType(annotation);
-                if (mode == ScriptMode.CONTENT) {
-                    if (value != null && this.visitedRefs.add(value)) {
-                        this.result.add(ScriptRefField.content(field, metaType, (ScriptKeyRef) value));
+                switch (mode) {
+                    case REF -> {
+                        if (value instanceof ScriptKeyRef ref && this.visitedRefs.add(ref)) {
+                            this.result.add(ScriptRefField.ref(field, metaType, ref));
+                        }
                     }
-                    return;
-                }
-                // KEY 模式：字段值就是 key，空值视为「未配置脚本」，不参与持久化
-                if (value instanceof String key && !key.isBlank()) {
-                    this.result.add(ScriptRefField.key(field, metaType, key));
+                    case CONTENT -> {
+                        // CONTENT 模式：字段值就是正文，空值视为「未配置脚本」，不参与持久化
+                        if (value instanceof String content && !content.isBlank()) {
+                            this.result.add(ScriptRefField.content(field, metaType, content));
+                        }
+                    }
+                    default -> {
+                        // KEY 模式：字段值就是 key，空值视为「未配置脚本」，不参与持久化
+                        if (value instanceof String key && !key.isBlank()) {
+                            this.result.add(ScriptRefField.key(field, metaType, key));
+                        }
+                    }
                 }
             });
         }
@@ -218,8 +290,7 @@ public final class ScriptRefFieldScanner {
         }
 
         private boolean skipField(Field field) {
-            int modifiers = field.getModifiers();
-            return Modifier.isStatic(modifiers) || Modifier.isTransient(modifiers) || field.isSynthetic();
+            return skip(field);
         }
 
         /**
