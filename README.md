@@ -67,6 +67,9 @@ JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成�
 > 打开 `http://localhost:8081/` 就是脚本维护台，可以在新旧接口之间切换着看同一批脚本。
 > 界面是 React 19 + TypeScript + Vite（源码 `examples/script-console`），构建产物随 jar 一起发布，
 > 也可以用 `npm run dev` 单独起前端开发。
+> 代码编辑器直接用 [`@coding-script/script-engine`](https://github.com/codingapi/script-engine)：
+> 语法高亮、属性面板、`request.test.name` 链式补全都吃后端的 `/schema`，界面只负责把
+> `GroovyMetadata` 转成这个组件要的 `ScriptMetadata`（`examples/script-console/src/lib/metadata.ts`）。
 
 ### 1. 引入依赖
 

@@ -27,6 +27,8 @@ mvn -o -pl examples/modern-example spring-boot:run
 
 界面是 **React 19 + TypeScript + Vite** 的单页应用，源码在 `script-console/`。
 构建产物 `script-console/dist` 会被拷进两个应用的 `static/console`，只有一份。
+代码编辑器直接用 [`@coding-script/script-engine`](https://github.com/codingapi/script-engine)：
+语法高亮、属性面板、`order.name` 这类链式补全都由它提供，界面只做 schema 转换。
 
 顶部可以切接口，切换后**当前脚本不清空**——两个接口读的是同一批脚本数据，这正是兼容层存在的意义：
 
@@ -51,9 +53,20 @@ script-console/src/
 │   ├── scripts.ts    modern / legacy 两个适配器 + features 能力声明
 │   └── demo.ts       示例自己的业务接口（/demo/orders）
 ├── hooks/useScriptConsole.ts   状态机：选中、加载、保存、切模式
-├── lib/script.ts     骨架生成、binds 占位、表单值转型
-└── components/       TopBar / OrderPanel / TypePanel / EditorPanel / MetadataPanel / RunPanel / NewOrderDialog
+├── lib/
+│   ├── script.ts     骨架生成、binds 占位、表单值转型
+│   └── metadata.ts   后端 schema → 编辑器的 ScriptMetadata
+└── components/       TopBar / OrderPanel / TypePanel / EditorPanel / RunPanel / NewOrderDialog
 ```
+
+编辑器（`EditorPanel`）本身只是薄薄一层：`@coding-script/script-engine` 的 `ScriptCodeEditor`
+拿走代码区、属性面板、补全、格式化、全屏，界面这边只剩两件事——
+
+1. `lib/metadata.ts` 把后端 `/schema` 的 `GroovyMetadata` 转成组件要的 `ScriptMetadata`
+   （补齐必填的 `dataType` 和空的 `fields`/`functions`；补全要靠 `types` 逐段查下去，
+   所以要给「被引用到但后端没登记」的类型补空条目，否则 `order.name.` 就断在半路）；
+2. 用 `toolbarExtra` 挂保存 / 存草稿 / 发布 / 试运行。组件的工具栏按钮没有 `disabled`，
+   而这几个恰好都有「当前接口不支持」的状态，只有原生按钮才能如实置灰。
 
 组件不认识 `/api/script` 与 `/api/groovy-script` 的差别，只看 `ScriptApi.features`：
 旧接口没有草稿/发布/试运行，按钮就置灰。**能力差异只有适配层知道**，界面不写 if (mode === 'legacy')。
@@ -96,7 +109,8 @@ npm run build                                 # tsc --noEmit + vite build
 
 1. **`@ScriptField` 决定编辑器能不能提示字段**
    领域对象的字段不加这个注解，脚本照样能读（`order.name` 正常），
-   但维护界面的「可用字段」是空的。示例里加了，是为了让界面能演示。
+   但维护界面右侧的属性面板里这个字段是空的，`order.` 之后也补不出来。
+   示例里加了，是为了让界面能演示。
 2. **KEY 模式新建对象要先占 key**
    `saveDraft` 拿 key → 赋给业务字段 → 保存对象时框架把草稿晋升为正式脚本，key 不变。
    不这么做的话，「先填脚本、后保存对象」中间没有落点。

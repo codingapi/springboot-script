@@ -1,11 +1,18 @@
-import { EditorPanel } from './components/EditorPanel';
-import { MetadataPanel } from './components/MetadataPanel';
+import { Suspense, lazy } from 'react';
 import { NewOrderDialog } from './components/NewOrderDialog';
 import { OrderPanel } from './components/OrderPanel';
 import { RunPanel } from './components/RunPanel';
 import { TopBar } from './components/TopBar';
 import { TypePanel } from './components/TypePanel';
 import { useScriptConsole } from './hooks/useScriptConsole';
+
+/**
+ * 编辑器单独拆包：CodeMirror 是这里唯一的重量级依赖，异步取它，
+ * 左侧列表和顶部工具栏就不用等编辑器下载完才出来。
+ */
+const EditorPanel = lazy(() =>
+    import('./components/EditorPanel').then((module) => ({ default: module.EditorPanel }))
+);
 
 /**
  * 一套界面 + 两个接口适配器。
@@ -39,24 +46,26 @@ export default function App() {
                         />
                     </aside>
 
-                    <EditorPanel
-                        scriptKey={ui.selection.key}
-                        scriptType={ui.selection.type}
-                        content={ui.content}
-                        loading={ui.editorLoading}
-                        busy={ui.busy}
-                        features={ui.features}
-                        result={ui.result}
-                        onChange={ui.setContent}
-                        onCompile={ui.compile}
-                        onSave={ui.save}
-                        onDraft={ui.saveDraft}
-                        onPublish={ui.publish}
-                        onRun={ui.execute}
-                    />
+                    <Suspense fallback={<section className="editor-panel" />}>
+                        <EditorPanel
+                            scriptKey={ui.selection.key}
+                            scriptType={ui.selection.type}
+                            content={ui.content}
+                            schema={ui.schema}
+                            loading={ui.editorLoading}
+                            busy={ui.busy}
+                            features={ui.features}
+                            result={ui.result}
+                            onChange={ui.setContent}
+                            onCompile={ui.compile}
+                            onSave={ui.save}
+                            onDraft={ui.saveDraft}
+                            onPublish={ui.publish}
+                            onRun={ui.execute}
+                        />
+                    </Suspense>
 
                     <aside className="meta-panel">
-                        <MetadataPanel schema={ui.schema} hasKey={!!ui.selection.key} />
                         <RunPanel
                             enabled={ui.features.execute}
                             schema={ui.schema}

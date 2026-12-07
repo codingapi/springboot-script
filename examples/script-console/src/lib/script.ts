@@ -81,18 +81,3 @@ export function coerce(value: string, dataType?: string | null): unknown {
         return value;
     }
 }
-
-/** 「可用字段」的展示文本：类型 -> 字段: 类型 */
-export function typeTreeText(schema: ScriptSchema | null): string {
-    if (!schema?.types) {
-        return '';
-    }
-    const lines: string[] = [];
-    Object.entries(schema.types).forEach(([typeName, type]) => {
-        lines.push(typeName);
-        (type.fields ?? []).forEach((field) => {
-            lines.push(`  ${field.name}: ${field.dataType || 'Object'}`);
-        });
-    });
-    return lines.join('\n');
-}

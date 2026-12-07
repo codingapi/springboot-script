@@ -10,9 +10,6 @@
     --ok-soft: #e7f6ee;
     --err: #b42318;
     --err-soft: #fdeceb;
-    --code-bg: #0f172a;
-    --code-text: #e2e8f0;
-    --code-gutter: #475569;
     --radius: 8px;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
@@ -153,7 +150,17 @@ code {
     flex: 1 1 auto;
     min-height: 0;
     display: grid;
-    grid-template-columns: 280px minmax(0, 1fr) 320px;
+    /*
+       显式给行高。不写的话行高是 auto，网格项按内容撑高，
+       编辑器（CodeMirror，没有内在高度）就会一路往上长，把页面顶出视口；
+       有了 minmax(0, 1fr) 行高才等于容器高度，里面的 height:100% 链才成立。
+    */
+    grid-template-rows: minmax(0, 1fr);
+    /*
+        左右两栏压窄一点：编辑器的属性面板（script-engine 自带，可拖拽/折叠）
+        也占一列宽度，三栏都宽松的话代码区就只剩两三百像素了。
+    */
+    grid-template-columns: 260px minmax(0, 1fr) 260px;
     gap: 12px;
     padding: 12px;
 }
@@ -323,71 +330,6 @@ code {
     overflow: hidden;
 }
 
-.toolbar {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
-    flex-wrap: wrap;
-}
-
-.keyline {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-}
-
-.keyline .label {
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: .6px;
-    color: var(--muted);
-}
-
-.keyline code {
-    font-size: 12px;
-    background: #f4f5f7;
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 2px 7px;
-    max-width: 320px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.mini-btn {
-    border: 1px solid var(--border);
-    background: var(--panel);
-    border-radius: 5px;
-    padding: 2px 7px;
-    font: inherit;
-    font-size: 11px;
-    color: var(--muted);
-    cursor: pointer;
-}
-
-.mini-btn:hover {
-    color: var(--accent);
-    border-color: #b9cdf8;
-}
-
-.chip {
-    font-size: 11px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: #f1f3f5;
-    color: var(--muted);
-    font-family: var(--mono);
-}
-
-.chip:empty {
-    display: none;
-}
-
 .actions {
     margin-left: auto;
     display: flex;
@@ -431,45 +373,133 @@ code {
     cursor: not-allowed;
 }
 
-.code-wrap {
+/*
+   代码区来自 @coding-script/script-engine。
+
+   组件的高度由 opts.minHeight/maxHeight 决定（作用在 .cm-scroller 上），不吃父容器；
+   这里要的是「三栏布局里中间那栏自己滚」，所以把组件的固定高度解开，
+   让 flex 链一路传下去：
+   .editor-panel → .script-editor → .script-editor-body → .script-editor-code → .cm-editor
+
+   .script-editor-body 的 flex 和 .type-panel 的 min/maxHeight 是组件写在 inline
+   style 里的，class 盖不住 inline，只能 !important。
+*/
+.editor-panel .script-editor {
     flex: 1 1 auto;
     min-height: 0;
+}
+
+.editor-panel .script-editor-body {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+}
+
+.editor-panel .script-editor-code {
+    min-height: 0;
+}
+
+.editor-panel .script-editor-codemirror,
+.editor-panel .cm-editor {
+    height: 100%;
+}
+
+.editor-panel .cm-scroller {
+    min-height: 0 !important;
+    max-height: none !important;
+}
+
+/* 组件给 .cm-content/.cm-gutters 也留了 minHeight，同样要解开，否则高度由它兜底 */
+.editor-panel .cm-content,
+.editor-panel .cm-gutters {
+    min-height: 0 !important;
+}
+
+.editor-panel .type-panel {
+    min-height: 0 !important;
+    max-height: none !important;
+}
+
+/*
+   工具栏右侧的业务按钮。
+
+   组件的工具栏按钮没有 disabled 概念，而保存/草稿/发布/试运行恰好都有
+   「当前接口不支持」的状态，必须能如实置灰，所以这部分用原生按钮。
+
+   颜色不能靠继承：工具栏背景是组件按主题内联写死的（深色 #282c34 / 浅色 #fafafa），
+   CSS 里选不到它，只能从 onThemeChange 把主题提上来挂到 .ed-actions 上。
+*/
+.ed-actions {
     display: flex;
-    background: var(--code-bg);
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
-.gutter {
-    flex: 0 0 auto;
-    padding: 12px 8px 12px 12px;
-    text-align: right;
+.ed-chip {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
     font-family: var(--mono);
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--code-gutter);
-    background: #0b1220;
-    user-select: none;
-    overflow: hidden;
-    white-space: pre;
+    white-space: nowrap;
 }
 
-.code-editor {
-    flex: 1 1 auto;
-    min-width: 0;
-    border: 0;
-    outline: none;
-    resize: none;
-    padding: 12px 14px;
-    background: transparent;
-    color: var(--code-text);
-    font-family: var(--mono);
-    font-size: 13px;
-    line-height: 20px;
-    tab-size: 4;
-    caret-color: #93c5fd;
+.ed-actions.dark .ed-chip {
+    background: rgba(255, 255, 255, .08);
+    color: #abb2bf;
 }
 
-.code-editor::placeholder {
-    color: #475569;
+.ed-actions.light .ed-chip {
+    background: #eceef1;
+    color: #6b7280;
+}
+
+.ed-btn {
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 5px 11px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ed-actions.dark .ed-btn {
+    background: #2c313a;
+    border-color: #434343;
+    color: #d7dae0;
+}
+
+.ed-actions.dark .ed-btn:hover:not(:disabled) {
+    background: #3e4451;
+    border-color: #4b5263;
+}
+
+.ed-actions.light .ed-btn {
+    background: #f0f0f0;
+    border-color: #d9d9d9;
+    color: #1f2328;
+}
+
+.ed-actions.light .ed-btn:hover:not(:disabled) {
+    background: #e0e0e0;
+    border-color: #c9cdd3;
+}
+
+.ed-actions .ed-btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+.ed-actions .ed-btn.primary:hover:not(:disabled) {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+}
+
+.ed-btn:disabled {
+    opacity: .4;
+    cursor: not-allowed;
 }
 
 .result {
@@ -529,79 +559,8 @@ code {
     font-weight: 600;
 }
 
-/* ---------- 元数据 / 试运行 ---------- */
+/* ---------- 试运行 ---------- */
 
-.meta-body {
-    padding: 10px 12px;
-}
-
-.meta-row {
-    display: flex;
-    gap: 8px;
-    font-size: 12px;
-    padding: 3px 0;
-}
-
-.meta-row .k {
-    flex: 0 0 62px;
-    color: var(--muted);
-}
-
-.meta-row .v {
-    font-family: var(--mono);
-    word-break: break-all;
-}
-
-.meta-section {
-    margin-top: 10px;
-}
-
-.meta-section h3 {
-    margin: 0 0 4px;
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: .5px;
-    color: var(--muted);
-}
-
-.meta-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-}
-
-.meta-list li {
-    display: flex;
-    gap: 8px;
-    font-family: var(--mono);
-    font-size: 12px;
-    background: #f7f8fa;
-    border-radius: 5px;
-    padding: 3px 7px;
-}
-
-.meta-list li .t {
-    margin-left: auto;
-    color: var(--muted);
-}
-
-.type-tree {
-    margin: 0;
-    padding: 8px;
-    background: #f7f8fa;
-    border-radius: 6px;
-    font-family: var(--mono);
-    font-size: 11px;
-    line-height: 1.7;
-    color: #374151;
-    white-space: pre-wrap;
-    max-height: 200px;
-    overflow: auto;
-}
 
 .run-form {
     padding: 10px 12px;
@@ -752,16 +711,4 @@ code {
     .meta-panel {
         overflow: visible;
     }
-}
-
-/* ---------- React 版补充 ---------- */
-
-/* 元数据区里的说明文字贴着内容，不要再吃 .hint 的通用内边距 */
-.meta-body > .hint,
-.meta-section .hint {
-    padding: 0;
-}
-
-.meta-desc {
-    padding: 6px 0 0;
 }

@@ -34,11 +34,26 @@ export interface ScriptTypeMeta {
     remark?: string | null;
 }
 
-/** 编辑器 schema，对应后端 GroovyMetadata */
+/**
+ * 元数据里一个可调用的函数（对应后端 GroovyFunction）。
+ *
+ * 结构正好是编辑器组件 `ScriptFunctionInfo` 的形状，转换时原样带过去。
+ */
+export interface FunctionMeta {
+    name: string;
+    description?: string | null;
+    returnType?: string | null;
+    parameters?: FieldMeta[];
+}
+
+/** 编辑器 schema 里的一个类型，对应后端 GroovyType */
 export interface GroovyTypeMeta {
     description?: string | null;
     dataType?: string | null;
     fields?: FieldMeta[];
+    functions?: FunctionMeta[];
+    /** 后端 GroovyType.isEmpty() 被 Jackson 当属性序列化出来了 */
+    empty?: boolean;
 }
 
 export interface ScriptSchema {
