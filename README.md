@@ -56,7 +56,8 @@ create table t_script_key (
     id          varchar(64)  not null primary key,
     meta_type   varchar(64),
     content     text         not null,
-    update_time bigint
+    update_time bigint,
+    status      varchar(16)
 );
 
 create table t_script_metadata (
@@ -72,6 +73,7 @@ create table t_script_metadata (
 ```
 
 `meta_type` 刻意可为空：字段没有声明 `@GroovyScript(type)` 时框架只存正文，不猜类型。
+`status` 同样可空：`null` 与 `READY` 都表示正式脚本（老库加列不需要洗数据），只有 `DRAFT` 是草稿。
 
 ### 3. 声明脚本类型（元数据）
 
@@ -491,7 +493,7 @@ orderRepository.save(order);
 | 4 | 旧的 `@GroovyScript String` 字段**先保持不动**（KEY 模式，行为一致），只补 `type` 属性 |
 | 5 | 把旧 `GroovyScript` 里携带的 method/returnType 搬到 `@ScriptType` 声明类 |
 | 6 | 需要的字段逐个改成 `ScriptKeyRef` + `@Convert`，不需要改表 |
-| 7 | 执行入口从 `GroovyScript.execute(...)` 换成 `scriptGateway.invoke/invokeKey/invokeField(...)` |
+| 7 | 执行入口从 `new GroovyScript(key).run(...)` 换成 `scriptGateway.invokeKey/invokeField(...)` |
 | 8 | 前端择机从 `/api/groovy-script/*` 迁到 `/api/script/*`，改完再关 `legacy-api` |
 
 KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框架只当引用。
@@ -503,6 +505,183 @@ KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框
 如果旧项目写了 `GroovyMetadataGenerateStrategy` / `GroovyTypeFixStrategy` / `ScriptTypeMapping`，
 只需改实现签名（`GroovyScript` → `type + 声明类`），然后声明成 `@Bean` 即可，
 框架会自动收集（`ScriptStrategyRegistrar`）。语义没变，不用重新设计。
+
+### 8.1 只升级、继续用 KEY（最小改动路径）
+
+如果这次只换框架、业务字段仍然是 `String` 存 key，那么**字段类型不用改、表结构不用改、数据不用洗**，
+必做的只有三件事：**补 `type`、把元数据搬到声明类、换执行与写入入口**（对应下面步骤 2～5）。
+下面连同准备步骤按顺序列，每项都给了前后对照。
+
+#### 第 1 件：换坐标与包名
+
+```xml
+<!-- 旧 -->
+<dependency>
+    <groupId>com.codingapi.springboot</groupId>
+    <artifactId>springboot-starter-script</artifactId>
+</dependency>
+<!-- 新 -->
+<dependency>
+    <groupId>com.codingapi.script</groupId>
+    <artifactId>springboot-script-starter</artifactId>
+</dependency>
+```
+
+包名只换一层：`com.codingapi.springboot.script.*` → `com.codingapi.script.*`。
+旧框架的 `@GroovyScript` 是**无属性**注解，新注解的属性都有默认值，
+所以**旧代码不补 `type` 也能编译通过** —— 这是这次迁移最容易漏的地方，见第 2 件。
+
+#### 第 2 件：字段上补 `type`（唯一必填）
+
+```java
+// 旧
+@GroovyScript
+private String script;
+
+// 新：字段类型、列、数据都不动，只补一个属性
+@GroovyScript(type = "order")
+private String script;
+```
+
+`String` 会被 `ScriptMode.AUTO` 推断成 `KEY`，写不写 `mode = KEY` 行为一样；
+显式写的好处是「以后有人把字段改成 `ScriptKeyRef` 时编译期就报错」，而不是运行期模式冲突。
+
+**漏写 `type` 的后果是静默的**：写库正常（KEY 只当引用）、启动既不报错也不告警
+（启动校验会直接跳过空 `type` 的字段，`metadata-strict` 也拦不住），
+但执行时 `invokeKey` 抛「脚本元数据未注册, type:null」，旧接口 `getMetadata` 返回 `script.metadata.null`。
+自检办法：`grep -rn "@GroovyScript$" --include=*.java` 找出所有没带属性的字段。
+
+#### 第 3 件：元数据从库里搬到代码里
+
+这是**唯一有工作量的地方**。旧框架把 method/returnType/binds/requests 存在 `GroovyScript` 行里，
+新框架按 `type` 从声明类生成（表 `t_script_metadata` 只是落库副本，启动时会被代码覆盖）。
+
+```java
+// 旧：元数据跟着脚本行走
+new GroovyScript(key).script(content)
+        .method("execute").returnType(String.class)
+        .binds(Map.of("order", Order.class))
+        .requests(Map.of("operator", String.class))
+        .save();
+
+// 新：元数据写在声明类上，一个 type 一份，与脚本实例无关
+@ScriptType(type = "order", method = "execute", returnType = String.class, description = "订单脚本")
+public class OrderScriptDeclaration {
+    @ScriptBind private Order order;              // 执行环境，Groovy 里按名字直接访问
+    @ScriptRequest("operator") private String operator;   // 主函数参数，顺序即声明顺序
+}
+```
+
+搬迁时的三个对应关系：
+
+| 旧 `GroovyScript` 字段 | 新位置 |
+|---|---|
+| `method` / `returnType` / `description` | `@ScriptType` 的属性 |
+| `binds`（`Map<String, Class>`） | 声明类的 `@ScriptBind` 字段，字段名即绑定名 |
+| `requests`（`Map<String, Class>`） | 声明类的 `@ScriptRequest` 字段，**字段顺序即参数顺序** |
+| `typeOne` / `typeTwo` | 新模型没有分类维度，需要分类筛选就自己加列或另建扩展表 |
+| `tag` / `remark` | `t_script_metadata` 有列，但它由代码生成，手工改会被下次启动覆盖 |
+
+不想搬代码也可以：用 `GroovyMetadataGenerateStrategy` 从旧表读元数据动态生成
+（`support(type, declaration)` 里查库，`generate` 里拼 `ScriptMetadata`），
+适合「元数据必须由运营配置、不能发版」的场景。代价是启动扫描要先于策略就绪，且失去编译期校验。
+
+#### 第 4 件：换执行入口
+
+```java
+// 旧：先取出脚本对象，再 run；方法名/返回类型来自这一行数据
+GroovyScript script = GroovyScriptRepositoryContext.getInstance().get(key);
+String result = script.run(binds);
+
+// 新：metaType + key，正文与元数据都由框架取
+String result = scriptGateway.invokeKey("order", key, binds, "lorne");
+
+// 字段就在手边时用这个，以后字段换成 ScriptKeyRef 也不用改调用点
+String result = scriptGateway.invokeField("order", order.getScript(), binds, "lorne");
+```
+
+`key` 为空时 `invokeKey` 返回 `null`（= 没配脚本）；key 非空但库里没有则抛异常
+（= 脚本丢了），不会静默返回空 —— 这两条语义与旧框架 `get(key)` 返回 null 后 NPE 相比更容易定位。
+
+事务模式：`ScriptGateway` 只暴露默认模式，需要显式指定时注入 `ScriptExecutor`
+（`invoke(metadata, content, TransactionMode, binds, args)`），旧的 `run(TransactionMode)` 一一对应。
+
+#### 第 5 件：脚本写入从 `save()` 换成上下文
+
+```java
+// 旧
+new GroovyScript(key).script(content).save();
+
+// 新：仍是 upsert（有则覆盖、无则新增），只是不再携带元数据
+ScriptKeyRefContext.getInstance().save("order", ScriptKeyRef.of(key, content));
+
+// 旧的 temp() → 草稿；key 一开始就是最终 key，晋升只改状态
+ScriptKeyRefContext.getInstance().saveDraft("order", ScriptKeyRef.of(key, content));
+```
+
+旧接口 `/api/groovy-script/save` 已经桥接到 `updateContent`（只改已存在的脚本，不新建），
+前端和运营脚本不用改。
+
+#### 数据：两条路，按「能不能动老表」选
+
+**路线 A（推荐）：搬到 `t_script_key`**
+
+```sql
+-- 手工建表时补这一列；用 ddl-auto 的话 Hibernate 会自动加
+alter table t_script_key add column status varchar(16);
+
+insert into t_script_key (id, content, meta_type, update_time, status)
+select key, script, null, update_time, 'READY'
+  from t_groovy_script;          -- 表名按你项目里的 GroovyScriptRepository 实现替换
+```
+
+`meta_type` 先留空不影响执行（执行要的是字段上的 `type`），但旧接口 `getMetadata`
+和编辑器列表依赖它，按业务归属回填：
+
+```sql
+update t_script_key s
+   set meta_type = 'order'
+ where s.id in (select script_key from t_order where script_key is not null);
+```
+
+旧表里的 method/returnType/binds/requests 迁完即可丢弃 —— 它们已经变成代码里的声明类。
+建议保留旧表只读一个版本周期，别急着 drop。
+
+**路线 B（不动老表）：自己实现 `ScriptKeyRefRepository`**
+
+```java
+@Bean
+public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperations) {
+    return new LegacyGroovyScriptRepository(jdbcOperations);   // 直接读写 t_groovy_script
+}
+```
+
+自动装配里 `scriptKeyRefRepository` 这个 `@Bean` 方法带 `@ConditionalOnMissingBean`，
+你的同名 Bean 会替换默认实现；也可以在启动时 `ScriptKeyRefContext.getInstance().register(repo)` 手工注入。
+
+代价是六个方法都要实现：`save` / `saveDraft` / `markReady` / `updateContent` /
+`deleteDraftsBefore` / `getMetaType`，草稿机制等于自己补一遍。
+**只有「老表绝对不能动」时才选 B**；只要允许加一张表，A 的长期成本更低。
+
+#### 语义对照（KEY 路径下行为一致的部分）
+
+| 旧 | 新 | 是否一致 |
+|---|---|---|
+| `@GroovyScript String` 存 key | 同（`KEY` 模式） | 一致，列与数据都不动 |
+| `.save()` upsert | `ScriptKeyRefContext.save` | 一致 |
+| `.remove()` | `ScriptKeyRefContext.delete` | 一致 |
+| 删除业务对象不删脚本 | 同（KEY 是引用，不做级联） | 一致 |
+| `.temp()` 临时脚本 | `saveDraft` + TTL 清理 | 语义接近，key 规则不同（草稿即最终 key） |
+| `.compile()` 预编译 | `ScriptExecutor.compile(content)` | 一致，缓存按正文 SHA256 |
+| `run(TransactionMode)` | `ScriptExecutor.invoke(..., mode, ...)` | 一致，但 `ScriptGateway` 未暴露 |
+| 元数据存在脚本行 | 声明类 + `t_script_metadata` | **不一致，必须搬** |
+
+#### 上线前自检
+
+1. `grep -rn "@GroovyScript$"` 确认没有漏 `type` 的字段；
+2. 打开 `codingapi.script.key-strict=true` 跑一遍主流程，能提前发现「字段里的 key 在库里不存在」
+   （默认关闭是为了兼容「先落业务行、后补脚本」的存量用法，迁移完成后建议打开）；
+3. 打开编辑器调一次 `/api/groovy-script/getMetadata?key=...`，确认 `meta_type` 已回填。
 
 ## 九、已知边界
 
