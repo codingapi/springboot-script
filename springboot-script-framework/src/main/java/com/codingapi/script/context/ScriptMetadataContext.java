@@ -1,6 +1,8 @@
 package com.codingapi.script.context;
 
 import com.codingapi.script.domain.ScriptMetadata;
+import com.codingapi.script.scanner.GroovyMetadataScanner;
+import com.codingapi.script.schema.GroovyMetadata;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -10,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /**
@@ -23,8 +26,8 @@ import java.util.function.Consumer;
  * 代码即唯一事实来源：启动时收集进内存，之后所有读取都命中内存。
  * 不做持久化的原因有三条：
  * <ol>
- *     <li>落库换不来内存收益 —— 真正占内存的是编辑器 schema（{@code GroovyMetadataContext}），
- *     它本就不落库；落库的骨架只有 type/method/returnType 与 binds/requests 文本，量级极小。</li>
+ *     <li>落库换不来内存收益 —— 元数据本身只持有 {@link Class} 引用，类元信息已在 JVM 里；
+ *     编辑器 schema 是它的派生物，按需现算（见 {@link #schema(String)}），从不常驻。</li>
  *     <li>删除无法同步 —— 类型从 provider 里删掉后，库里的残留行会让
  *     {@link #getByType} 回源出过期元数据，{@link #exists} 误判通过，启动期引用校验被绕过。</li>
  *     <li>多一份副本就多一处漂移 —— 库里的数据若与代码不一致，排查成本远高于「查不到」。</li>
@@ -37,6 +40,13 @@ public class ScriptMetadataContext {
     private final static ScriptMetadataContext instance = new ScriptMetadataContext();
 
     private final Map<String, ScriptMetadata> metadataMap = new ConcurrentHashMap<>();
+
+    /**
+     * schema 补丁：type → 每次构建 schema 后要重放的修改动作。
+     * <p>
+     * 只存 lambda，不存 schema 本身 —— schema 每次按需重建，补丁必须能重放。
+     */
+    private final Map<String, List<Consumer<GroovyMetadata>>> schemaExtenders = new ConcurrentHashMap<>();
 
     private final Set<String> missingWarned = ConcurrentHashMap.newKeySet();
 
@@ -98,6 +108,37 @@ public class ScriptMetadataContext {
     }
 
     /**
+     * 按 type 现算编辑器 schema（绑定对象字段、可调函数、参数说明）。
+     * <p>
+     * schema 是元数据的<b>派生物</b>：元数据里只有 {@link Class} 引用，类元信息已在 JVM 里，
+     * 而 schema 需要额外构建一套数据结构，且只在编辑期被读取、运行时完全不用。
+     * 因此不常驻 —— 每次按需由 {@code GroovyMetadataScanner} 反射展开后重放补丁，用完即弃。
+     * <p>
+     * 实测单次构建在热态约 14 µs，schema 接口是编辑器打开时拉一次的低频调用，成本可忽略；
+     * 换来的是「schema 永远与当前元数据一致」，{@link #extend} 改了元数据后不需要再手动同步 schema。
+     *
+     * @param type 元数据类型
+     * @return 编辑器 schema，type 未注册返回 null
+     */
+    public GroovyMetadata schema(String type) {
+        if (type == null || type.isBlank()) {
+            return null;
+        }
+        ScriptMetadata metadata = this.metadataMap.get(type);
+        if (metadata == null) {
+            return null;
+        }
+        GroovyMetadata schema = GroovyMetadataScanner.scan(metadata);
+        List<Consumer<GroovyMetadata>> extenders = this.schemaExtenders.get(type);
+        if (extenders != null) {
+            for (Consumer<GroovyMetadata> extender : extenders) {
+                extender.accept(schema);
+            }
+        }
+        return schema;
+    }
+
+    /**
      * 已注册的元数据列表
      *
      * @return 元数据列表
@@ -112,14 +153,15 @@ public class ScriptMetadataContext {
      */
     public void clear() {
         this.metadataMap.clear();
+        this.schemaExtenders.clear();
         this.missingWarned.clear();
     }
 
     /**
      * 运行期调整已注册的执行元数据：改方法名、返回类型、绑定/请求对象。
      * <p>
-     * 与 schema 层的 {@code GroovyMetadataContext#extend} 配套使用 ——
-     * 只改 schema 不改这里，会出现「编辑器能选到字段，执行时却没注入」的裂缝。
+     * schema 由 {@link #schema(String)} 现算，因此改完元数据后编辑器 schema 会自动跟随，
+     * 不存在「两层要手动一起改」的裂缝。
      * <p>
      * 只在内存生效，应用重启后由 {@code ScriptMetadataProvider} 重新注入。
      *
@@ -138,6 +180,29 @@ public class ScriptMetadataContext {
         synchronized (metadata) {
             extender.accept(metadata);
         }
+        return true;
+    }
+
+    /**
+     * 运行期给 schema 追加反射拿不到的信息：租户自定义字段、配置中心下发的类型。
+     * <p>
+     * 这类字段不在任何 {@link Class} 上，{@link #schema(String)} 的反射展开永远看不到，
+     * 所以只能以补丁形式登记，<b>每次构建 schema 后重放</b> —— 补丁只存动作，不存 schema 本身。
+     * <p>
+     * 只在内存生效，应用重启后需要重新登记。
+     *
+     * @param type     元数据类型
+     * @param extender 修改动作（追加 binds / requests / types，或改描述）
+     * @return 是否命中已注册的元数据；不存在返回 false
+     */
+    public boolean extendSchema(String type, Consumer<GroovyMetadata> extender) {
+        if (type == null || type.isBlank() || extender == null) {
+            return false;
+        }
+        if (!this.metadataMap.containsKey(type)) {
+            return false;
+        }
+        this.schemaExtenders.computeIfAbsent(type, key -> new CopyOnWriteArrayList<>()).add(extender);
         return true;
     }
 

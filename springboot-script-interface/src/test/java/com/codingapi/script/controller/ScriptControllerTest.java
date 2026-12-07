@@ -1,6 +1,5 @@
 package com.codingapi.script.controller;
 
-import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.controller.pojo.ScriptExecuteRequest;
@@ -47,9 +46,6 @@ public class ScriptControllerTest {
                 .binds(Map.of("order", BindOrder.class))
                 .build();
         ScriptMetadataContext.getInstance().register(metadata);
-        GroovyMetadataContext.getInstance().clear();
-        GroovyMetadataContext.getInstance().register("order",
-                com.codingapi.script.scanner.GroovyMetadataScanner.scan(metadata));
 
         this.mockMvc = MockMvcBuilders.standaloneSetup(
                         new ScriptMetadataController(),

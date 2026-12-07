@@ -1,7 +1,6 @@
 package com.codingapi.script.metadata;
 
 import com.codingapi.script.annotation.ScriptField;
-import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.domain.ScriptMetadata;
 import com.codingapi.script.schema.GroovyMetadata;
@@ -35,7 +34,6 @@ public class ScriptMetadataRegistrarTest {
     @AfterEach
     public void tearDown() {
         ScriptMetadataContext.getInstance().clear();
-        GroovyMetadataContext.getInstance().clear();
     }
 
     private ObjectProvider<EntityManagerFactory> noEntityManagerFactory() {
@@ -73,8 +71,8 @@ public class ScriptMetadataRegistrarTest {
         Assertions.assertEquals("manualRun", metadata.getMethod());
         Assertions.assertEquals(String.class, metadata.getReturnType());
 
-        GroovyMetadata schema = GroovyMetadataContext.getInstance().getByType("manual-order");
-        Assertions.assertNotNull(schema, "元数据要产出编辑器 schema");
+        GroovyMetadata schema = ScriptMetadataContext.getInstance().schema("manual-order");
+        Assertions.assertNotNull(schema, "元数据要能产出编辑器 schema");
         Assertions.assertEquals("manualRun", schema.getMainMethod());
         Assertions.assertEquals(1, schema.getBinds().size());
         Assertions.assertNotNull(schema.getType("ManualData"), "绑定类型要被反射展开");
@@ -85,7 +83,7 @@ public class ScriptMetadataRegistrarTest {
         registrar(context(List.of())).run(null);
 
         Assertions.assertTrue(ScriptMetadataContext.getInstance().list().isEmpty());
-        Assertions.assertNull(GroovyMetadataContext.getInstance().getByType("order"));
+        Assertions.assertNull(ScriptMetadataContext.getInstance().schema("order"));
     }
 
     @Test

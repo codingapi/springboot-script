@@ -2,10 +2,8 @@ package com.codingapi.script.metadata;
 
 import com.codingapi.script.annotation.GroovyScript;
 import com.codingapi.script.annotation.ScriptMode;
-import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptMetadataContext;
 import com.codingapi.script.domain.ScriptMetadata;
-import com.codingapi.script.scanner.GroovyMetadataScanner;
 import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.metamodel.EntityType;
@@ -27,13 +25,15 @@ import java.util.TreeSet;
 /**
  * 启动时注册脚本元数据。
  * <p>
- * 做三件事：
+ * 做两件事：
  * <ol>
- *     <li>收集容器里所有 {@link ScriptMetadataProvider} 定义的元数据（同 type 重复直接失败）；</li>
- *     <li>把元数据登记到 {@link ScriptMetadataContext}（纯内存），同时生成编辑器 schema；</li>
+ *     <li>收集容器里所有 {@link ScriptMetadataProvider} 定义的元数据（同 type 重复直接失败），
+ *     登记到 {@link ScriptMetadataContext}（纯内存）；</li>
  *     <li>用 JPA 元模型反查所有 {@code @GroovyScript(type = ...)} 字段，校验引用的 type 是否真实存在
  *     —— 拼错 type 时在启动阶段就暴露，而不是等到线上执行脚本才拿到空方法名。</li>
  * </ol>
+ * 编辑器 schema 不在这里生成：它由 {@code ScriptMetadataContext#schema(String)} 按需现算，
+ * 启动期不需要为「编辑期才用」的数据付出常驻内存。
  */
 @Slf4j
 public class ScriptMetadataRegistrar implements ApplicationRunner {
@@ -64,7 +64,6 @@ public class ScriptMetadataRegistrar implements ApplicationRunner {
 
         for (ScriptMetadata metadata : collectProvided()) {
             context.register(metadata);
-            GroovyMetadataContext.getInstance().register(metadata.getType(), GroovyMetadataScanner.scan(metadata));
             log.info("脚本元数据注册完成, type:{}, method:{}", metadata.getType(), metadata.getMethod());
         }
 
