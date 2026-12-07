@@ -15,7 +15,40 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <!-- 覆盖率门槛（-P travis 生效）：贴着当前实测值留出少量余量，掉下来就让 CI 失败 -->
+        <jacoco.line.minimum>0.95</jacoco.line.minimum>
+        <jacoco.branch.minimum>0.85</jacoco.branch.minimum>
     </properties>
+
+    <!--
+        汇总覆盖率：本模块依赖其余四个模块，且集成测试都在这里跑，
+        所以只有在这里做 report-aggregate 才能看到「infra 的仓储/JDBC 实现被 starter 的用例覆盖了多少」
+        —— 各模块自己的 jacoco 报告只能统计本模块的测试，跨模块覆盖是看不到的。
+        产物：target/site/jacoco-aggregate/jacoco.xml，CI 上传这一份就够了。
+    -->
+    <profiles>
+        <profile>
+            <id>travis</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.jacoco</groupId>
+                        <artifactId>jacoco-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>report-aggregate</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>report-aggregate</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 
     <!--
         装配层：所有 AutoConfiguration、@ConfigurationProperties、AutoConfiguration.imports

@@ -1,5 +1,8 @@
 # springboot-script
 
+[![CI](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml/badge.svg)](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/codingapi/springboot-script/branch/main/graph/badge.svg)](https://codecov.io/gh/codingapi/springboot-script)
+
 面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦，
 支持「字段值是正文」与「字段值是 key」两种形态逐字段共存，存量代码可以零改动接入。
 
@@ -43,6 +46,19 @@
 配套地，`ScriptMetadataRegistrar` 只接收 `metadataStrict` / `scanPackages` 两个基本参数，
 不反向依赖 starter 里的配置类 —— 否则会形成 `starter → infra → starter` 的环。
 
+**框架包也是「引入即生效」**：starter 在 `ScriptJpaAutoConfiguration` 里通过
+`ScriptJpaPackageRegistrar`（`ImportBeanDefinitionRegistrar`）把 `com.codingapi.script.entity`
+与 `com.codingapi.script.repository` 追加进 `AutoConfigurationPackages`。
+JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成「业务包 + 框架包」的并集，
+业务方不需要写 `@EntityScan` / `@EnableJpaRepositories` 指定框架路径。
+
+**接口层逐个声明 Bean，不扫包**：`ScriptWebAutoConfiguration` 里四个 `@Bean`
+（三个控制器 + 异常处理）是这份装配清单，`@ConditionalOnMissingBean` 让业务方声明同名 Bean
+即可替换。不用 `@ComponentScan` 的理由：整包接管会把接口层将来出现的非控制器组件
+（拦截器、切面、内部协作类）一起拉进容器，装配边界从「四个 Bean」退化成「这个包里的所有东西」；
+而且包扫描与 `@ConditionalOnMissingBean` 不能叠加，`legacy-api` 这类开关也只能挪进 interface 模块。
+代价是新增控制器要回来加一行 —— 控制器数量稳定，接受。
+
 ## 三、快速开始
 
 ### 1. 引入依赖
@@ -57,7 +73,8 @@
 
 ### 2. 建表
 
-`ddl-auto` 交给 Hibernate 也可以，生产环境建议显式建表：
+`ddl-auto` 交给 Hibernate 也可以（框架实体会自动进持久化单元，见上一节），
+生产环境建议显式建表：
 
 ```sql
 create table t_script_key (
@@ -82,6 +99,9 @@ create table t_script_metadata (
 
 `meta_type` 刻意可为空：字段没有声明 `@GroovyScript(type)` 时框架只存正文，不猜类型。
 `status` 同样可空：`null` 与 `READY` 都表示正式脚本（老库加列不需要洗数据），只有 `DRAFT` 是草稿。
+
+> 手工建表时注意顺序：`ScriptMetadataRegistrar` 在启动末尾会读 `t_script_metadata` 做元数据校验，
+> 表不存在会直接启动失败。用 Flyway/Liquibase 时把两个建表脚本放在框架初始化之前。
 
 ### 3. 声明脚本类型（元数据）
 
@@ -727,11 +747,32 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    如果新项目希望走标准状态码，可以在自己的 `@ControllerAdvice` 里读 `Response.success`
    重新映射，框架不强制。
 
-## 十、测试
+8. **显式 `@EntityScan` 会盖掉默认扫描包**：框架靠 `AutoConfigurationPackages` 蹭默认基包，
+   而 Spring Boot 的规则是「`EntityScanPackages` 非空时不再看 `AutoConfigurationPackages`」。
+   业务应用一旦自己写了 `@EntityScan`，就要把 `com.codingapi.script.entity` 一起列上，
+   否则表不会被建、实体也不进元模型（启动时会在 `ScriptMetadataRegistrar` 上暴露成「表不存在」）。
+   没写 `@EntityScan` 的应用不受影响。
+
+## 十、测试与 CI
 
 ```bash
-mvn clean test
+mvn clean test                 # 本地：只跑测试
+mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:check 绑在 verify）
 ```
+
+`.github/workflows/ci.yml` 做四件事：编译 → `verify`（测试 + 覆盖率门槛）→ 上传覆盖率与测试报告
+→ Codecov。覆盖率有两道闸门，各管一段：
+
+| 闸门 | 位置 | 管什么 |
+|---|---|---|
+| `jacoco:check` | 各模块 `verify` 阶段 | 模块自己的下限：framework 行 50%/分支 40%，interface 75%/50%，starter 95%/85%（父 pom 的 `jacoco.line.minimum`，模块可覆盖） |
+| Codecov status | PR 检查项 | 聚合口径：整体 ≥ 70%、本次新增代码 ≥ 70%（见 `codecov.yml`） |
+
+聚合报告由 starter 的 `jacoco:report-aggregate` 产出（`target/site/jacoco-aggregate/jacoco.xml`）：
+它是唯一依赖全部模块、且集成测试都在其中跑的模块，所以只有在这里能统计出
+「infra 的 JDBC 仓储 / 拦截器被 starter 的用例覆盖了多少」—— 各模块自己的报告只看得到本模块的测试。
+当前实测：jacoco 口径 行 82.8% / 分支 66.0%；Codecov 口径 70.96%。
+两者不同是口径差异：Codecov 把「部分覆盖（partial）」的行算作未覆盖，jacoco 只要有任一指令执行就算覆盖。
 
 覆盖范围：
 
@@ -740,6 +781,9 @@ mvn clean test
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
   草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、策略 Bean → 静态上下文的桥接
   （集成测试在 starter，因为它要验证的是「引入 starter 后自动装配是否成立」）；
+- starter：`AutoConfigurationPackages` 注册（框架实体包/仓储包被追加、业务包不被覆盖）、
+  策略桥接、Web 装配（四个接口 Bean 是否就位、`legacy-api` / `web.enable` 两个开关、
+  业务方声明同名 Bean 时以业务方的为准）；
 - interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射。
 

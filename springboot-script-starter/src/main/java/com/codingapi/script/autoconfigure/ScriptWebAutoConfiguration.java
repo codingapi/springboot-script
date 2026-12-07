@@ -17,8 +17,16 @@ import org.springframework.context.annotation.Bean;
 /**
  * 脚本接口层自动装配：只在 Web 应用且脚本执行器就绪时生效。
  * <p>
- * 用显式 Bean 注册而不是包扫描，避免把框架内部的控制器变成「不可关闭」的隐式行为
- * （{@code codingapi.script.web.enable=false} 可整体关闭）。
+ * 用显式 Bean 注册而不是包扫描，三个理由：
+ * <ul>
+ *     <li>包扫描是「整包接管」，一旦接口层多一个非控制器组件（拦截器、切面、内部协作类），
+ *     会被顺带拉进容器，装配边界从「四个 Bean」退化成「这个包里的所有东西」；</li>
+ *     <li>{@code @ComponentScan} 与 {@code @ConditionalOnMissingBean} 不能叠加，
+ *     控制器会失去「业务方声明同名 Bean 即可替换」的能力；</li>
+ *     <li>逐个声明时，{@code legacy-api} 这类开关能落在 {@code @Bean} 方法上，
+ *     不需要把配置注解塞进 interface 模块。</li>
+ * </ul>
+ * 代价是新增控制器要回来加一行，接受这个代价 —— 控制器数量稳定，且这行代码是最直观的装配清单。
  */
 @AutoConfiguration(after = ScriptAutoConfiguration.class)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)

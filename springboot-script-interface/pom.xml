@@ -15,6 +15,10 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <!-- 覆盖率门槛（-P travis 生效）：贴着当前实测值留出少量余量，掉下来就让 CI 失败 -->
+        <jacoco.line.minimum>0.75</jacoco.line.minimum>
+        <jacoco.branch.minimum>0.50</jacoco.branch.minimum>
     </properties>
 
     <dependencies>

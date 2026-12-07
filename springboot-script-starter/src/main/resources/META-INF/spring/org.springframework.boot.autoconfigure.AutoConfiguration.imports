@@ -1,2 +1,3 @@
 com.codingapi.script.autoconfigure.ScriptAutoConfiguration
+com.codingapi.script.autoconfigure.ScriptJpaAutoConfiguration
 com.codingapi.script.autoconfigure.ScriptWebAutoConfiguration
