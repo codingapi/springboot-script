@@ -66,7 +66,7 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
         String key = scriptKeyRef.key();
         String content = scriptKeyRef.content() == null ? "" : scriptKeyRef.content();
         try {
-            jdbcTemplate.update(INSERT, key, metaType, content, System.currentTimeMillis(), ScriptStatus.DRAFT);
+            jdbcTemplate.update(INSERT, key, metaType, content, System.currentTimeMillis(), ScriptStatus.DRAFT.name());
         } catch (DuplicateKeyException e) {
             // 并发下另一条链路已经插入，回退为覆盖
             updateContent(metaType, scriptKeyRef);
@@ -88,27 +88,30 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
 
     @Override
     public boolean markReady(String key) {
-        return jdbcTemplate.update(MARK_READY, ScriptStatus.READY, key, ScriptStatus.READY) > 0;
+        return jdbcTemplate.update(MARK_READY, ScriptStatus.READY.name(), key, ScriptStatus.READY.name()) > 0;
     }
 
     @Override
     public int deleteDraftsBefore(long time) {
-        return jdbcTemplate.update(DELETE_EXPIRED_DRAFTS, ScriptStatus.DRAFT, time);
+        return jdbcTemplate.update(DELETE_EXPIRED_DRAFTS, ScriptStatus.DRAFT.name(), time);
     }
 
-    private void upsert(String metaType, ScriptKeyRef scriptKeyRef, String status) {
+    /**
+     * 状态以枚举名落库（{@code READY} / {@code DRAFT}），列类型仍是 varchar。
+     */
+    private void upsert(String metaType, ScriptKeyRef scriptKeyRef, ScriptStatus status) {
         String key = scriptKeyRef.key();
         String content = scriptKeyRef.content() == null ? "" : scriptKeyRef.content();
         long now = System.currentTimeMillis();
-        int updated = jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, status, key);
+        int updated = jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, status.name(), key);
         if (updated > 0) {
             return;
         }
         try {
-            jdbcTemplate.update(INSERT, key, metaType, content, now, status);
+            jdbcTemplate.update(INSERT, key, metaType, content, now, status.name());
         } catch (DuplicateKeyException e) {
             // 并发下另一条链路已经插入，回退为覆盖
-            jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, status, key);
+            jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, status.name(), key);
         }
     }
 

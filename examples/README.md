@@ -4,10 +4,11 @@
 
 | 工程 | 端口 | 脚本字段 | 入口 | 演示什么 |
 |---|---|---|---|---|
-| `legacy-example` | 8081 | `String script` | `/api/groovy-script/*` | 存量项目只升级框架、继续用 KEY |
-| `modern-example` | 8082 | `ScriptKeyRef script` | `/api/script/*` | 新项目用 CONTENT，业务侧持有正文 |
+| `legacy-example` | 8090 | `String script` | `/api/groovy-script/*` | 存量项目只升级框架、继续用 KEY |
+| `modern-example` | 8090 | `ScriptKeyRef script` | `/api/script/*` | 新项目用 CONTENT，业务侧持有正文 |
 
 两者的业务接口 `/demo/orders` 完全同形，所以同一份界面可以指向任意一个。
+两个应用的端口都是 8090，同一时刻只能起一个；要并行对比就临时改端口（见下）。
 
 ## 跑起来
 
@@ -15,12 +16,15 @@
 # 在仓库根目录先装框架（改了框架代码后也要重装）
 mvn -o -DskipTests install
 
-# 两个示例分别启动
+# 两个示例分别启动（端口都是 8090，一次起一个）
 mvn -o -pl examples/legacy-example spring-boot:run
 mvn -o -pl examples/modern-example spring-boot:run
+
+# 需要同时跑两个时，给其中一个换端口
+mvn -o -pl examples/modern-example spring-boot:run -Dspring-boot.run.arguments=--server.port=8091
 ```
 
-打开 <http://localhost:8081/> 或 <http://localhost:8082/>，会跳到脚本维护台。
+打开 <http://localhost:8090/>，会跳到脚本维护台。
 数据库是 H2 内存库，每次重启清空，启动时自动塞两条演示订单。
 
 ## 一套界面，两种接口
@@ -56,7 +60,8 @@ script-console/src/
 ├── lib/
 │   ├── script.ts     骨架生成、binds 占位、表单值转型
 │   └── metadata.ts   后端 schema → 编辑器的 ScriptMetadata
-└── components/       TopBar / OrderPanel / TypePanel / EditorPanel / RunPanel / NewOrderDialog
+└── components/       TopBar / OrderPanel / TypePanel / EditorPanel / RunPanel /
+                      ResultPanel / NewOrderDialog / PanelHeader
 ```
 
 编辑器（`EditorPanel`）本身只是薄薄一层：`@coding-script/script-engine` 的 `ScriptCodeEditor`
@@ -76,13 +81,14 @@ script-console/src/
 ```bash
 cd examples/script-console
 npm install
-npm run dev                                   # 默认代理到 8081（legacy-example）
-VITE_API_TARGET=http://localhost:8082 npm run dev   # 指向 modern-example
+npm run dev                                   # 默认代理到 8090（当前启动的那个示例）
+VITE_API_TARGET=http://localhost:8091 npm run dev   # 指向换了端口的另一个示例
 npm run build                                 # tsc --noEmit + vite build
 ```
 
 `dist/` **要入库**：`mvn -o` 离线打包时直接拷它，CI 的 `Frontend (React)` job 会比对
 「重新构建后 dist 是否有 diff」，改了 `.tsx` 忘了提交产物会直接失败。
+仓库里同时提交了 `package-lock.json` 与 `pnpm-lock.yaml`，CI 以 `npm ci` + `package-lock.json` 为准。
 
 ## 代码导览
 
@@ -95,6 +101,8 @@ npm run build                                 # tsc --noEmit + vite build
 | `infra/LegacyOrderEntity` | 普通 JPA 实体，脚本列就是 `varchar`，没有 `@Convert` |
 | `domain/LegacyOrderRepository` | 普通仓储，零脚本代码 |
 | `api/OrderDemoController` | 创建时用 `saveDraft` 占 key，执行用 `invokeKey` |
+| `api/DemoDataRunner` | 启动时塞两条演示订单（正式脚本走 `save`） |
+| `api/HomeController` | 根路径跳控制台，默认落在旧接口（`?mode=legacy`） |
 
 ### modern-example（CONTENT）
 
@@ -105,6 +113,8 @@ npm run build                                 # tsc --noEmit + vite build
 | `infra/OrderEntity` | 多了 `@Convert(converter = ScriptKeyRefConverter.class)` |
 | `domain/OrderRepository` | 保存后把 entity 上的 ref 回写到领域对象（key 回填） |
 | `api/OrderDemoController` | 执行用 `invokeField`，字段类型换了调用点也不用改 |
+| `api/DemoDataRunner` | 启动时塞两条演示订单（正文直接挂对象上） |
+| `api/HomeController` | 根路径跳控制台，默认落在新接口（`?mode=modern`） |
 
 ## 三个容易被忽略的点
 

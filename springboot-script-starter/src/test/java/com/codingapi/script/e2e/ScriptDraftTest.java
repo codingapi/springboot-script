@@ -32,10 +32,13 @@ public class ScriptDraftTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
-    private String status(String key) {
+    /**
+     * 读库里的状态列并解析成枚举：null / 空串按 {@link ScriptStatus#of(String)} 视为正式脚本
+     */
+    private ScriptStatus status(String key) {
         List<String> rows = jdbcTemplate.queryForList(
                 "select status from t_script_key where id = ?", String.class, key);
-        return rows.isEmpty() ? null : rows.get(0);
+        return ScriptStatus.of(rows.isEmpty() ? null : rows.get(0));
     }
 
     private String content(String key) {

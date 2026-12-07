@@ -10,8 +10,8 @@ import lombok.Data;
  * <p>
  * 和旧框架唯一的变化是 {@code @GroovyScript} 上多了一个 {@code type}：
  * 旧框架的元数据（方法名、返回类型、绑定、参数）跟着脚本行存在库里，
- * 新框架按 {@code type} 从声明类生成
- * （{@link com.codingapi.example.legacy.declaration.OrderScriptDeclaration}）。
+ * 新框架按 {@code type} 从 {@code ScriptMetadataProvider} 里取
+ * （{@link com.codingapi.example.legacy.metadata.OrderScriptMetadataProvider}）。
  * <p>
  * 字段类型仍然是 {@code String}，列里存的是 key —— 表结构和存量数据都不用动。
  */

@@ -6,8 +6,8 @@ import react from '@vitejs/plugin-react';
  * 产物里写的是 `./assets/xxx.js`，换个 context-path 也不会 404。
  *
  * 开发时（npm run dev）用 Vite 的代理直连示例应用，避免跨域：
- *   VITE_API_TARGET=http://localhost:8082 npm run dev   # 指向 modern-example
- * 默认 8081（legacy-example）。
+ *   VITE_API_TARGET=http://localhost:8091 npm run dev   # 指向换了端口的另一个示例
+ * 默认 8090（两个示例的端口都是 8090，同一时刻只起一个）。
  */
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, process.cwd(), '');

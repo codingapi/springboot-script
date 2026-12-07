@@ -44,8 +44,9 @@
 这样依赖方向永远是 `starter → infra/interface → framework → annotation` 单向，
 「引入哪个模块就自动生效」这类隐式行为不会出现在能力模块里；
 需要单独用 `infra`（不用 starter）时，显式 `@Import` 或自己声明 Bean 即可。
-配套地，`ScriptMetadataRegistrar` 只接收 `metadataStrict` / `scanPackages` 两个基本参数，
-不反向依赖 starter 里的配置类 —— 否则会形成 `starter → infra → starter` 的环。
+配套地，`ScriptMetadataRegistrar` 只接收 `ApplicationContext`、`boolean metadataStrict` 与
+`ObjectProvider<EntityManagerFactory>`，不反向依赖 starter 里的 `ScriptProperties` ——
+否则会形成 `starter → infra → starter` 的环。
 
 **框架包也是「引入即生效」**：starter 在 `ScriptJpaAutoConfiguration` 里通过
 `ScriptJpaPackageRegistrar`（`ImportBeanDefinitionRegistrar`）把 `com.codingapi.script.entity`
@@ -63,8 +64,9 @@ JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成�
 ## 三、快速开始
 
 > 想先看到东西跑起来，直接跳 [`examples/`](examples/README.md)：
-> `legacy-example`（8081，KEY）与 `modern-example`（8082，CONTENT）各是一个完整应用，
-> 打开 `http://localhost:8081/` 就是脚本维护台，可以在新旧接口之间切换着看同一批脚本。
+> `legacy-example`（KEY）与 `modern-example`（CONTENT）各是一个完整应用，**端口都是 8090**，
+> 同一时刻只能起一个（要并行就 `-Dspring-boot.run.arguments=--server.port=8091`）。
+> 打开 `http://localhost:8090/` 就是脚本维护台，可以在新旧接口之间切换着看同一批脚本。
 > 界面是 React 19 + TypeScript + Vite（源码 `examples/script-console`），构建产物随 jar 一起发布，
 > 也可以用 `npm run dev` 单独起前端开发。
 > 代码编辑器直接用 [`@coding-script/script-engine`](https://github.com/codingapi/script-engine)：
@@ -99,6 +101,11 @@ create table t_script_key (
 
 `meta_type` 刻意可为空：字段没有声明 `@GroovyScript(type)` 时框架只存正文，不猜类型。
 `status` 同样可空：`null` 与 `READY` 都表示正式脚本（老库加列不需要洗数据），只有 `DRAFT` 是草稿。
+取值由枚举 `ScriptStatus` 定义，落库形态是枚举名（`ScriptStatus.READY.name()` / `ScriptStatus.DRAFT.name()`），
+读取用 `ScriptStatus.of(value)` —— 它把 `null` 与空串归为 `READY`，遇到未知值直接抛异常而不是静默降级。
+实体字段声明为 `@Enumerated(EnumType.STRING)`：Hibernate 对枚举默认按序号映射，枚举增删值会让历史行语义全错。
+把建表交给 `ddl-auto` 时，Hibernate 会按枚举生成这一列（H2 / MySQL 上是 `enum('DRAFT','READY')`），
+手工建表用上面的 `varchar(16)` 即可，两者读写互通。
 
 > 只有 `t_script_key` 一张表。脚本元数据**不落库** —— 它由 `ScriptMetadataProvider` 在代码里定义，
 > 启动时收集进内存上下文，没有表结构需要维护。
@@ -299,7 +306,7 @@ scriptGateway.invokeField("order", order.getScript(), binds, args);
 
 挂载方式是 Hibernate `Interceptor`（`hibernate.session_factory.interceptor`），
 不是 JPA 实体监听器，也不是 `AttributeConverter` 里写库 —— 后两者在 flush 期间追加的写动作
-会被 `ActionQueue` 丢弃，这是本项目早期版本真实的丢数据故障，详见 [docs/design-notes.md](docs/design-notes.md)。
+会被 `ActionQueue` 丢弃，脚本行写不进去。约束与实测 SQL 轨迹见 [docs/design-notes.md](docs/design-notes.md)。
 
 关闭自动行为：`codingapi.script.entity-interceptor=false`，
 然后改用 `ScriptRepositorySupport`（JPA 之外的场景）或直接调 `ScriptKeyRefContext`。
@@ -624,8 +631,8 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
 自动装配里 `scriptKeyRefRepository` 这个 `@Bean` 方法带 `@ConditionalOnMissingBean`，
 你的同名 Bean 会替换默认实现；也可以在启动时 `ScriptKeyRefContext.getInstance().register(repo)` 手工注入。
 
-代价是六个方法都要实现：`save` / `saveDraft` / `markReady` / `updateContent` /
-`deleteDraftsBefore` / `getMetaType`，草稿机制等于自己补一遍。
+代价是八个方法都要实现：`save` / `saveDraft` / `markReady` / `updateContent` /
+`deleteDraftsBefore` / `getMetaType` / `getByKey` / `delete`，草稿机制等于自己补一遍。
 **只有「老表绝对不能动」时才选 B**；只要允许加一张表，A 的长期成本更低。
 
 #### 语义对照（KEY 路径下行为一致的部分）
@@ -702,33 +709,55 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 
 | 闸门 | 位置 | 管什么 |
 |---|---|---|
-| `jacoco:check` | 各模块 `verify` 阶段 | 模块自己的下限：framework 行 50%/分支 40%，interface 75%/50%，starter 95%/85%（父 pom 的 `jacoco.line.minimum`，模块可覆盖） |
-| Codecov status | PR 检查项 | 聚合口径：整体 ≥ 70%、本次新增代码 ≥ 70%（见 `codecov.yml`） |
+| `jacoco:check` | 各模块 `verify` 阶段 | 模块自己的下限（父 pom 的 `jacoco.line.minimum` / `jacoco.branch.minimum`，模块可覆盖）：framework 行 50% / 分支 40%，interface 75% / 50%，starter 95% / 85%，infra 用父 pom 默认的 45% / 35% |
+| Codecov status | PR 检查项 | 聚合口径：整体 ≥ 70%（±1%）、本次新增代码 ≥ 70%（±5%），见 `codecov.yml` |
 
 聚合报告由 starter 的 `jacoco:report-aggregate` 产出（`target/site/jacoco-aggregate/jacoco.xml`）：
 它是唯一依赖全部模块、且集成测试都在其中跑的模块，所以只有在这里能统计出
 「infra 的 JDBC 仓储 / 拦截器被 starter 的用例覆盖了多少」—— 各模块自己的报告只看得到本模块的测试。
-当前实测：jacoco 口径 行 82.8% / 分支 66.0%；Codecov 口径 70.96%。
-两者不同是口径差异：Codecov 把「部分覆盖（partial）」的行算作未覆盖，jacoco 只要有任一指令执行就算覆盖。
+
+当前实测（`mvn -P travis clean verify`，两次构建结果一致）：
+
+| 口径 | 行 | 分支 |
+|---|---|---|
+| jacoco 聚合（`jacoco-aggregate`） | 85.8% | 71.9% |
+| 各模块自身测试（framework / infra / interface / starter） | 52.9% / 75.6% / 83.3% / 100% | 47.1% / 60.9% / 58.3% / 100% |
+| Codecov `codecov/project`（dev 分支读数） | 74.83%（门槛 70%） | — |
+
+jacoco 与 Codecov 数字不同是口径差异：Codecov 把「部分覆盖（partial）」的行算作未覆盖，
+jacoco 只要有任一指令执行就算覆盖。门槛按 Codecov 的口径设，否则会天天红。
+
+用例分布（共 141 例）：framework 45 / infra 31 / interface 16 / starter 42 / examples 7。
 
 覆盖范围：
 
-- framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、缓存失效、
-  运行期 `extend` / `extendSchema`、`ScriptMetadataContext#schema` 的按需构建（每次现算、补丁重放）、
+- framework（45 例）：`ScriptStatus` 枚举语义（落库值 / `of()` 归一 / 未知值抛错）、
+  双模字段识别与模式冲突 fail-fast、对象图扫描（父类 / 子对象 / 集合 / 环形 / 浅扫描）、
+  正文缓存命中与写入删除后的失效、跨实例失效广播失败不影响写入、
+  元数据上下文的注册 / 查询 / 清空 / 运行期 `extend`、
+  `ScriptMetadataContext#schema` 的按需构建（每次现算、补丁重放、改元数据后 schema 自动跟随）、
   `GroovyMetadataScanner.scan(ScriptMetadata)` 的注解字段展开
   （只收标注字段 / 嵌套展开 / 容器只给形状 / 环形去重 / JDK 类型不展开）；
-- infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
-  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、
-  provider 收集（多类型 / 空返回 / 空 type / type 重复 / 重复执行幂等）
-  （集成测试在 starter，因为它要验证的是「引入 starter 后自动装配是否成立」）；
-- starter：`AutoConfigurationPackages` 注册（框架实体包/仓储包被追加、业务包不被覆盖）、
-  元数据注册（三个类型并存 / 重复注册幂等 / 未声明 type 取不到）、Web 装配（四个接口 Bean 是否就位、
-  `legacy-api` / `web.enable` 两个开关、业务方声明同名 Bean 时以业务方的为准）；
-- interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
+- infra（31 例）：JDBC 仓储的 upsert / 草稿 / 晋升 / 过期清理 / 并发插入回退 / 空正文兜底、
+  拦截器的两套重载（`Object` 与 `Serializable` 签名）与删除失败传播、
+  元数据注册器（provider 收集 / 空返回 / 空 type / type 重复 / 重复执行幂等 / 字段引用校验）、
+  `ScriptRepositorySupport` 的写入与删除；
+- starter（42 例）：引入 starter 后的端到端行为 —— CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/
+  严格校验、双模混用、草稿创建/编辑/引用晋升/过期清理、`ScriptRepositorySupport` 处理嵌套与环、
+  执行（声明方法 / 网关入口 / binds 注入 / 未声明方法退化为 run / 元数据缺失与空正文 fail-fast / 编译校验）、
+  元数据注册（多类型 / 重复注册幂等 / 未声明 type 取不到）、
+  `AutoConfigurationPackages` 注册（框架实体包与仓储包被追加、业务包不被覆盖）、
+  拦截器装配（无拦截器时注册、已有拦截器时替换并告警）、
+  Web 装配（四个接口 Bean 是否就位、`legacy-api` / `web.enable` 两个开关、
+  无 `ScriptExecutor` 时不装配、业务方声明同名 Bean 时以业务方的为准）；
+- interface（16 例）：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射；
-- examples：同时是**示例的验收**与**API 的契约测试**（legacy 3 例 / modern 4 例）——
+- examples（7 例）：同时是**示例的验收**与**API 的契约测试**（legacy 3 例 / modern 4 例）——
   断言的是「照抄这个工程的写法能不能跑通」，所以框架改了签名它们会先红。
   示例通过 `jacoco.skip=true` 排除在覆盖率口径外（演示代码不该参与框架的分母）。
+
+`annotation` 模块没有测试代码，jacoco 因缺少 exec 数据自动跳过 `check`；`infra` 有自己的模块内测试，
+按父 pom 默认门槛参与 `check`。
 
 前端另有一个 job（`Frontend (React)`）：`npm ci` → `tsc --noEmit` → `vite build`，
 然后比对构建产物与仓库里的 `dist` 是否一致。改了 `.tsx` 却忘提交产物时，
@@ -736,4 +765,4 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 
 ## 十一、设计决策
 
-关键取舍与被否掉的方案（含实测 SQL 轨迹）见 [docs/design-notes.md](docs/design-notes.md)。
+关键设计决策、约束与实测数据见 [docs/design-notes.md](docs/design-notes.md)。

@@ -88,7 +88,7 @@ public class ScriptKeyRefRepositoryImplTest {
         this.repository.saveDraft("order", ref("k1", "println 1"));
 
         verify(this.jdbc, times(1)).update(eq(INSERT),
-                eq("k1"), eq("order"), eq("println 1"), any(Long.class), eq(ScriptStatus.DRAFT));
+                eq("k1"), eq("order"), eq("println 1"), any(Long.class), eq(ScriptStatus.DRAFT.name()));
     }
 
     @Test
@@ -142,7 +142,7 @@ public class ScriptKeyRefRepositoryImplTest {
         when(this.jdbc.update(anyString(), any(Object[].class))).thenReturn(3);
 
         Assertions.assertEquals(3, this.repository.deleteDraftsBefore(1000L));
-        verify(this.jdbc).update(anyString(), eq(ScriptStatus.DRAFT), eq(1000L));
+        verify(this.jdbc).update(anyString(), eq(ScriptStatus.DRAFT.name()), eq(1000L));
     }
 
     @Test
