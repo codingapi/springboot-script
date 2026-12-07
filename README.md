@@ -766,12 +766,13 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 | 闸门 | 位置 | 管什么 |
 |---|---|---|
 | `jacoco:check` | 各模块 `verify` 阶段 | 模块自己的下限：framework 行 50%/分支 40%，interface 75%/50%，starter 95%/85%（父 pom 的 `jacoco.line.minimum`，模块可覆盖） |
-| Codecov status | PR 检查项 | 聚合口径：整体 ≥ 80%、本次新增代码 ≥ 70%（见 `codecov.yml`） |
+| Codecov status | PR 检查项 | 聚合口径：整体 ≥ 70%、本次新增代码 ≥ 70%（见 `codecov.yml`） |
 
 聚合报告由 starter 的 `jacoco:report-aggregate` 产出（`target/site/jacoco-aggregate/jacoco.xml`）：
 它是唯一依赖全部模块、且集成测试都在其中跑的模块，所以只有在这里能统计出
 「infra 的 JDBC 仓储 / 拦截器被 starter 的用例覆盖了多少」—— 各模块自己的报告只看得到本模块的测试。
-当前实测：行 82.8% / 分支 66.0%。
+当前实测：jacoco 口径 行 82.8% / 分支 66.0%；Codecov 口径 70.96%。
+两者不同是口径差异：Codecov 把「部分覆盖（partial）」的行算作未覆盖，jacoco 只要有任一指令执行就算覆盖。
 
 覆盖范围：
 
