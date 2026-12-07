@@ -3,8 +3,10 @@
 [![CI](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml/badge.svg)](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/codingapi/springboot-script/branch/main/graph/badge.svg)](https://codecov.io/gh/codingapi/springboot-script)
 
-面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦，
-支持「字段值是正文」与「字段值是 key」两种形态逐字段共存，存量代码可以零改动接入。
+面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦。
+脚本字段有三种模式：值是 key（`KEY`）、值是正文（`CONTENT`）、值对象同时携带正文与 key（`REF`）——
+逐字段声明、可在同一聚合里混用，数据库列始终存 key，模式之间互换不改表、不洗数据；
+存量代码用 `KEY` 即可零改动接入。
 
 对应议题：[codingapi/springboot-script#1](https://github.com/codingapi/springboot-script/issues/1)，
 设计来源：[codingapi/springboot-framework#236](https://github.com/codingapi/springboot-framework/issues/236)。
@@ -33,11 +35,11 @@
 | 模块 | 职责 | 说明 |
 |---|---|---|
 | `springboot-script-annotation` | 注解与编辑器 schema 模型 | 业务代码基本只需要用到这里的注解 |
-| `springboot-script-framework` | 值对象、schema 生成器、上下文、执行器、缓存 | 不依赖 Spring Boot 自动装配，纯能力 |
-| `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、元数据注册器 | 持久化与生命周期挂载，不参与装配 |
+| `springboot-script-framework` | 值对象、schema 生成器、上下文、执行器、缓存 | 纯能力层，不含 JPA，不依赖自动装配 |
+| `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、属性转换器、元数据注册器 | 持久化与生命周期挂载，不参与装配 |
 | `springboot-script-interface` | REST 接口（元数据、正文读写、校验、试运行） | 仅 Web 应用生效，可关闭 |
 | `springboot-script-starter` | **全部自动装配**：`@AutoConfiguration`、`@ConfigurationProperties`、`AutoConfiguration.imports` | 业务引入这一个即可 |
-| `examples` | 两个可运行示例（KEY / REF）+ 一套共享的 React 脚本维护台 | 不发布，兼作 API 契约测试 |
+| `examples` | 三个可运行示例（KEY / CONTENT / REF，各一个应用）+ 一套共享的 React 脚本维护台 | 不发布，兼作 API 契约测试 |
 
 **装配只在 starter**：`infra` 与 `interface` 只提供能力（Bean 的**实现**），不提供
 `@AutoConfiguration`、`@ConfigurationProperties` 和 `META-INF/spring/...imports`。
@@ -104,8 +106,8 @@ create table t_script_key (
 取值由枚举 `ScriptStatus` 定义，落库形态是枚举名（`ScriptStatus.READY.name()` / `ScriptStatus.DRAFT.name()`），
 读取用 `ScriptStatus.of(value)` —— 它把 `null` 与空串归为 `READY`，遇到未知值直接抛异常而不是静默降级。
 实体字段声明为 `@Enumerated(EnumType.STRING)`：Hibernate 对枚举默认按序号映射，枚举增删值会让历史行语义全错。
-把建表交给 `ddl-auto` 时，Hibernate 会按枚举生成这一列（H2 / MySQL 上是 `enum('DRAFT','READY')`），
-手工建表用上面的 `varchar(16)` 即可，两者读写互通。
+把建表交给 `ddl-auto` 时，Hibernate 按同一份枚举声明生成状态列；手工建表用上面的 `varchar(16)` 即可，
+两者读写互通（落库值就是 `READY` / `DRAFT` 两个字符串）。
 
 > 只有 `t_script_key` 一张表。脚本元数据**不落库** —— 它由 `ScriptMetadataProvider` 在代码里定义，
 > 启动时收集进内存上下文，没有表结构需要维护。
@@ -173,15 +175,15 @@ ScriptMetadataContext.getInstance().extendSchema("order", schema -> schema.addBi
 
 ### 4. 业务对象与实体
 
-REF 模式（推荐）：业务始终持有正文，key 跟着正文一起回读。
+REF 模式（值对象）：业务始终持有正文，key 跟着正文一起回读。
 
 ```java
 public class Order {
     private long id;
     private String name;
 
-    @GroovyScript(type = "order")
-    private ScriptKeyRef script;      // 值对象，content 不可变
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
+    private ScriptKeyRef script;      // 值对象，content 不可变；不写注解也会按类型推出 REF
 }
 ```
 
@@ -194,7 +196,7 @@ public class OrderEntity {
 
     private String name;
 
-    @GroovyScript(type = "order")
+    @GroovyScript(type = "order", mode = ScriptMode.REF)
     @Convert(converter = ScriptKeyRefConverter.class)
     private ScriptKeyRef script;      // 列里仍然存 key
 }
@@ -209,9 +211,10 @@ public class OrderRepository {
     private final OrderEntityRepository entityRepository;
 
     public void save(Order order) {
-        OrderEntity entity = OrderConvertor.convert(order);   // 普通字段映射
+        OrderEntity entity = OrderConvertor.convert(order);   // 直接搬运引用，不复制值对象
         entityRepository.save(entity);
         order.setId(entity.getId());
+        order.setScript(entity.getScript());   // key 回填在实体持有的那个实例上，写回领域对象
     }
 }
 ```
@@ -282,8 +285,8 @@ public class LegacyOrder {
 
 CONTENT 模式的实现细节（`docs/design-notes.md` 第 16 节）：
 读方向靠 `ScriptContentConverter` 把 key 换成正文；写方向由拦截器改写 Hibernate 的 state 数组
-（INSERT/UPDATE 用的就是这个数组），历史 key 通过 Hibernate 元数据 + JDBC 回查。
-Hibernate 6 已不再调用 `Interceptor#onLoad`，所以读方向只能落在转换器上。
+（INSERT/UPDATE 用的就是这个数组），历史 key 通过映射元模型定位「表 + 主键列 + 脚本列」后 JDBC 回查。
+读方向放不进拦截器：Hibernate 6 的 `Interceptor#onLoad` 没有调用点。
 
 ### 模式是逐字段的，且可以随时互换
 
@@ -694,12 +697,13 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
 ## 九、已知边界
 
 1. **批量删除不触发拦截器**：`deleteAllInBatch`、`@Modifying` JPQL 批量删除不会走
-   `Interceptor#onDelete`，CONTENT 脚本会残留。需要补巡检：
+   `Interceptor#onDelete`，CONTENT / REF 脚本会残留。需要补巡检：
 
    ```sql
-   select o.id, o.content_script from t_order o
-   left join t_script_key k on k.id = o.content_script
-   where o.content_script is not null and k.id is null;
+   -- 列名换成你自己的 CONTENT 字段列（示例里叫 script / body_script）
+   select o.id, o.script from t_order o
+   left join t_script_key k on k.id = o.script
+   where o.script is not null and k.id is null;
    ```
 
 2. **共享 key 只适合 KEY 模式**：同一个 key 被多个聚合引用时，CONTENT / REF 的级联删除会把别人的脚本删掉。
@@ -715,10 +719,10 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    草稿一旦被业务对象引用就永久是正式脚本（KEY 不级联删除），业务对象之后被删也不会退回草稿态；
    需要回收这类脚本只能靠业务侧自己的巡检。
 
-6. **分层待收敛**：`springboot-script-framework` 仍保留 `ScriptKeyRefConverter`（依赖 `jakarta.persistence`，
-   已声明为 `optional`，不会传递给使用方），建议后续下沉到 infra。
-   `springboot-script-annotation` 已经是严格零运行时依赖（只有 `lombok:provided`），
-   父 pom 不再向子模块注入任何依赖，各模块按分层职责显式声明。
+6. **模块分层**：`springboot-script-annotation` 只有注解与 schema 模型，唯一依赖是 `lombok:provided`，
+   零运行时依赖；`springboot-script-framework` 是不含 JPA 的纯能力层（值对象、schema 生成、上下文、执行器、缓存）；
+   `ScriptKeyRefConverter` / `ScriptContentConverter`、实体、JDBC 仓储、Hibernate 拦截器与元数据注册器
+   都在 `springboot-script-infra`，`jakarta.persistence` 只出现在这一层。
    装配全部集中在 `springboot-script-starter`，`infra` / `interface` 只提供实现；
    单独引这两个模块不会自动装配，需要自己 `@Import(ScriptAutoConfiguration.class)` 或声明 Bean。
 
@@ -733,6 +737,10 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    否则表不会被建、实体也不进元模型（启动时会在 `ScriptMetadataRegistrar` 上暴露成「表不存在」）。
    没写 `@EntityScan` 的应用不受影响。
 
+9. **CONTENT 只能走实体拦截器**：`ScriptRepositorySupport`（非 JPA 路径）拿不到「这一行的旧列值」，
+   CONTENT 字段会被跳过（只打 debug 日志），脚本行与列里的 key 都不会被维护。
+   用 CONTENT 就必须保持拦截器开启；KEY / REF 在该路径下正常工作。
+
 ## 十、测试与 CI
 
 ```bash
@@ -740,8 +748,9 @@ mvn clean test                 # 本地：只跑测试
 mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:check 绑在 verify）
 ```
 
-`.github/workflows/ci.yml` 做四件事：编译 → `verify`（测试 + 覆盖率门槛）→ 上传覆盖率与测试报告
-→ Codecov。覆盖率有两道闸门，各管一段：
+`.github/workflows/ci.yml` 两个 job：`Frontend (React)` 校验 `dist` 与源码同步；
+`Build & Test` 依次做编译 → `verify`（测试 + 覆盖率门槛）→ 上传覆盖率与测试报告 → Codecov。
+覆盖率有两道闸门，各管一段：
 
 | 闸门 | 位置 | 管什么 |
 |---|---|---|
@@ -752,22 +761,22 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 它是唯一依赖全部模块、且集成测试都在其中跑的模块，所以只有在这里能统计出
 「infra 的 JDBC 仓储 / 拦截器被 starter 的用例覆盖了多少」—— 各模块自己的报告只看得到本模块的测试。
 
-当前实测（`mvn -P travis clean verify`，两次构建结果一致）：
+当前实测（`mvn -P travis clean verify`）：
 
 | 口径 | 行 | 分支 |
 |---|---|---|
-| jacoco 聚合（`jacoco-aggregate`） | 84.9% | 70.4% |
-| 各模块自身测试（framework / infra / interface / starter） | 51.0% / 63.3% / 83.3% / 100% | 45.0% / 48.3% / 58.3% / 100% |
+| jacoco 聚合（`jacoco-aggregate`） | 84.6% | 70.0% |
+| 各模块自身测试（framework / infra / interface / starter） | 51.1% / 63.1% / 83.3% / 100% | 45.1% / 48.0% / 58.3% / 100% |
 | Codecov `codecov/project` | 以 CI 读数为准（门槛 70%） | — |
 
 jacoco 与 Codecov 数字不同是口径差异：Codecov 把「部分覆盖（partial）」的行算作未覆盖，
 jacoco 只要有任一指令执行就算覆盖。门槛按 Codecov 的口径设，否则会天天红。
 
-用例分布（共 163 例）：framework 46 / infra 41 / interface 16 / starter 53 / examples 7。
+用例分布（共 171 例）：framework 49 / infra 41 / interface 16 / starter 53 / examples 12。
 
 覆盖范围：
 
-- framework（46 例）：`ScriptStatus` 枚举语义（落库值 / `of()` 归一 / 未知值抛错）、
+- framework（49 例）：`ScriptStatus` 枚举语义（落库值 / `of()` 归一 / 未知值抛错）、
   三模字段识别（KEY / CONTENT / REF 混用）与模式冲突 fail-fast、对象图扫描（父类 / 子对象 / 集合 / 环形 / 浅扫描 / 按声明取字段）、
   正文缓存命中与写入删除后的失效、跨实例失效广播失败不影响写入、
   元数据上下文的注册 / 查询 / 清空 / 运行期 `extend`、

@@ -327,7 +327,7 @@ starter 只是四个模块的依赖集合时，装配逻辑散落，starter 这�
 | 模块 | 内容 |
 |---|---|
 | starter | 全部 `@AutoConfiguration`、`ScriptProperties`、`AutoConfiguration.imports`、集成测试 |
-| infra | 实体、仓储、拦截器、元数据注册器（只提供实现） |
+| infra | 实体、仓储、拦截器、属性转换器、元数据注册器（只提供实现） |
 | interface | 控制器、异常处理、VO（只提供实现） |
 
 依赖方向始终 `starter → infra/interface → framework → annotation`，没有环。
@@ -416,7 +416,7 @@ Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 | annotation 模块依赖 | 只声明 `lombok:provided`，零运行时依赖 | 保持；如需防回归可加 enforcer `bannedDependencies` |
 | 批量删除 | `deleteAllInBatch` / JPQL 批量删除不触发拦截器，CONTENT / REF 脚本残留 | 补巡检 SQL（README 已给），或提供显式批量清理接口 |
 | 共享 key | CONTENT / REF 语义下删一个聚合会删掉共享脚本 | 文档已声明「共享请用 KEY 模式」，未做引用计数 |
-| CONTENT 的行定位 | 依赖 Hibernate 元数据定位「表 + 主键列 + 脚本列」，只在单表 / 单主键列时成立；联表继承、组合主键时退化（拿不到历史 key 就新建，打 WARN） | 需要覆盖这些映射时改用 REF，或把主键列/表名做成可配置 |
+| CONTENT 的行定位 | 依赖映射元模型定位「表 + 主键列 + 脚本列」，只在单表 / 单主键列 / 非公式列时成立；联表继承、组合主键、`@Formula` 时退化（拿不到历史 key 就新建，打 WARN） | 需要覆盖这些映射时改用 REF，或把主键列/表名做成可配置 |
 | 草稿清理 | `status=DRAFT` + `update_time` 双条件，默认 24h / 每 10 分钟 | 多实例部署时各实例都会扫同一张表，条件更新是幂等的，暂不加分布式锁 |
 | 容器元素类型 | `Map<String, OrderLine>` 只展开成 `Map`，泛型在反射层被擦除 | 容器只表达形状是刻意选择；若要补元素类型提示，得改用 `getGenericType()` 解析 `ParameterizedType`，属 P1 |
 | schema 运行期定制 | `ScriptMetadataContext` 同时持有执行元数据与 schema 补丁 | 定制能力变复杂时拆出独立的 `ScriptMetadataResolver` |
@@ -430,26 +430,25 @@ Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 2. **写方向**：实体上是正文，列里要写回 key；而且更新时不能每次都生成新 key，
    否则「同一条业务数据对应一串脚本行」，旧 key 全部悬空。
 
-**两次实测否掉了两条想当然的路**：
+**两个用不上的入口**（是 Hibernate 的行为边界，不是实现偏好）：
 
-- `Interceptor#onLoad` —— Hibernate 6 的接口里还留着这个方法，但全库字节码里**找不到任何调用点**，
-  覆写了也永远不会被调用（`javap` 扫 `hibernate-core` 全量类确认）。所以读方向不能放这里；
-- `previousState` —— 拦截器的 `onFlushDirty` 能拿到「这一行原来的 state」，看似就是历史 key。
-  实测发现它存的是**转换后**的值（正文），不是列里的 key：
-  `state:println 2, previous:println 1`。所以也拿不到 key。
+- `Interceptor#onLoad` 没有调用点 —— Hibernate 6 的接口里保留了这个方法，但全库字节码里**找不到任何调用点**，
+  覆写了也不会被调用，所以读方向不能放这里；
+- `previousState` 里不是列值 —— 拦截器的 `onFlushDirty` 能拿到「这一行原来的 state」，
+  但里面是**转换后**的值（正文），不是列里的 key。历史 key 只能回查那一行。
 
-**最终方案（三处配合）**：
+**实现（三处配合）**：
 
 | 环节 | 做法 | 原因 |
 |---|---|---|
 | 读 | `ScriptContentConverter`（`AttributeConverter<String,String>`）把 key 换成正文 | Hibernate 6 唯一还能介入读路径的地方 |
 | 写 | 拦截器在 `onSave` / `onFlushDirty` 里改写 `state[i] = key`，并写脚本行 | state 允许被拦截器改写，INSERT / UPDATE 用的就是这个数组；实测列里确实落的是 key |
-| 历史 key | `ScriptRowAccessor` 按主键回查：`select <脚本列> from <业务表> where <主键> = ?` | 列里那句 key 是唯一权威来源；Hibernate 元数据负责解析表名/列名，命名策略与 `@Column` 都已处理过 |
+| 历史 key | `ScriptRowAccessor` 按主键回查：`select <脚本列> from <业务表> where <主键> = ?` | 列里那句 key 是唯一权威来源；映射元模型负责解析表名/列名，命名策略与 `@Column` 都已处理过 |
 
-**为什么不用 `Joinable` / `OuterJoinLoadable`**：这两个旧 persister 接口上的 `getTableName()` /
-`getPropertyColumnNames(String)` 是取表名、列名最顺手的入口，但 Hibernate 7 已把它们并进
-`EntityPersister`（`OuterJoinLoadable` 直接删除），指向它们的强制转型会在升级时编译失败。
-改用映射元模型里三个跨版本稳定的入口：`getMappedTableDetails().getTableName()`、
+**表名与列名只走映射元模型**：`Joinable` / `OuterJoinLoadable` 上的 `getTableName()` /
+`getPropertyColumnNames(String)` 是最顺手的入口，但 Hibernate 7 已把它们并进 `EntityPersister`
+（`OuterJoinLoadable` 删除），依赖它们会在升级时编译失败。
+这里用三个跨版本稳定的入口：`getMappedTableDetails().getTableName()`、
 `findAttributeMapping(属性)` 得到的 `BasicValuedModelPart#getSelectableName()`、
 `getIdentifierColumnNames()` —— 同一段实现在 6.5.3 与 7.4.5 的 jar 上分别实测编译通过。
 
@@ -458,11 +457,12 @@ Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 要补就得挂 `postFlush` 再回读主键，等于「为了省一次 select，换来一条延迟写入 + 一个窗口期」。
 而这一行的列里本来就有 key，回查是确定性的。**用一次 select 换掉一张表与一个时序漏洞。**
 
-**行为边界**（都写进了 README）：
+**行为边界**：
 
 - 插入没有行、也没有历史 key → 一律新建，这是正确行为，不是缺陷；
 - 历史 key 对应的脚本行被删掉（巡检、人工清理）→ 按**原 key** 重建，业务侧持有的 key 不失效；
 - 正文被清空 → 视为解除绑定，脚本行一起删；
 - 保存多一次 `select`；`REF` 模式没有这一步，两者落库结果完全一致；
-- `ScriptRepositorySupport`（非 JPA 路径）不支持 CONTENT：它拿不到「这一行的旧列值」，
-  会在保存时直接抛出明确异常，而不是静默换 key。
+- `ScriptRepositorySupport`（非 JPA 路径）**不处理 CONTENT**：它拿不到「这一行的旧列值」，
+  这类字段会被跳过（只打 debug 日志），脚本行与列里的 key 都不会被维护 —— 用 CONTENT 就必须走
+  实体拦截器；KEY / REF 在该路径下正常工作。

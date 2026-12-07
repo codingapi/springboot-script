@@ -34,8 +34,8 @@
     <build>
         <plugins>
             <!--
-                一套界面、两个后端：examples/script-console 是唯一一份源码（React + Vite），
-                构建产物 dist 拷进各自 jar 的 static/console，改一处两边同时生效。
+                一套界面、三个后端：examples/script-console 是唯一一份源码（React + Vite），
+                构建产物 dist 拷进各自 jar 的 static/console，改一处三个应用同时生效。
 
                 拷 dist 而不是源码目录：源码是 .tsx，浏览器跑不了；dist 入库，
                 mvn -o 离线也能打出带界面的示例（CI 会校验 dist 与源码是否同步）。

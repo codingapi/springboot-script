@@ -155,7 +155,8 @@ public class ScriptKeyRefContext {
      * 持久化 CONTENT 模式字段：有历史 key 就覆盖正文，没有就新建。
      * <p>
      * 「历史 key」由调用方提供 —— 在 JPA 路径上它就是这一行业务行原来的列值
-     * （{@code ScriptEntityInterceptor} 从 Hibernate 的 state / previousState 里取）。
+     * （{@code ScriptEntityInterceptor} 通过 {@code ScriptRowAccessor} 按主键回查得到；
+     * 拦截器的 {@code previousState} 里是转换后的正文，拿不到 key）。
      * 这样字段里不必携带 key，而 key 也不会因为每次保存而漂移。
      * <p>
      * 历史 key 失效（脚本行被删除）时按原 key 重建，而不是换一个新 key：
