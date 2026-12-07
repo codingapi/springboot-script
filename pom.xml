@@ -183,6 +183,7 @@
                 <module>springboot-script-infra</module>
                 <module>springboot-script-interface</module>
                 <module>springboot-script-starter</module>
+                <module>examples</module>
             </modules>
         </profile>
 
@@ -196,6 +197,7 @@
                 <module>springboot-script-infra</module>
                 <module>springboot-script-interface</module>
                 <module>springboot-script-starter</module>
+                <module>examples</module>
             </modules>
 
             <build>

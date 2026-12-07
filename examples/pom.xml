@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.codingapi.script</groupId>
+        <artifactId>springboot-script-parant</artifactId>
+        <version>${revision}</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>springboot-script-examples</artifactId>
+    <packaging>pom</packaging>
+    <name>springboot-script-examples</name>
+    <description>两套用法示例（KEY / CONTENT）与一套共享的脚本维护界面</description>
+
+    <modules>
+        <module>legacy-example</module>
+        <module>modern-example</module>
+    </modules>
+
+    <properties>
+        <java.version>17</java.version>
+        <!--
+            示例不计入覆盖率口径：它们演示的是「怎么用」，不是框架实现。
+            若不跳过，-P travis 的 jacoco:check 会拿示例的少量用例去卡 45% 的门槛。
+        -->
+        <jacoco.skip>true</jacoco.skip>
+    </properties>
+
+    <build>
+        <plugins>
+            <!--
+                一套界面、两个后端：examples/script-console 是唯一一份源码，
+                构建时拷进各自 jar 的 static/console，改一处两边同时生效。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>copy-script-console</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>copy-resources</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.outputDirectory}/static/console</outputDirectory>
+                            <resources>
+                                <resource>
+                                    <directory>${project.basedir}/../script-console</directory>
+                                    <filtering>false</filtering>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

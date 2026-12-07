@@ -37,6 +37,7 @@
 | `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、元数据注册器 | 持久化与生命周期挂载，不参与装配 |
 | `springboot-script-interface` | REST 接口（元数据、正文读写、校验、试运行） | 仅 Web 应用生效，可关闭 |
 | `springboot-script-starter` | **全部自动装配**：`@AutoConfiguration`、`@ConfigurationProperties`、`AutoConfiguration.imports` | 业务引入这一个即可 |
+| `examples` | 两个可运行示例（KEY / CONTENT）+ 一套共享的脚本维护界面 | 不发布，兼作 API 契约测试 |
 
 **装配只在 starter**：`infra` 与 `interface` 只提供能力（Bean 的**实现**），不提供
 `@AutoConfiguration`、`@ConfigurationProperties` 和 `META-INF/spring/...imports`。
@@ -60,6 +61,10 @@ JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成�
 代价是新增控制器要回来加一行 —— 控制器数量稳定，接受。
 
 ## 三、快速开始
+
+> 想先看到东西跑起来，直接跳 [`examples/`](examples/README.md)：
+> `legacy-example`（8081，KEY）与 `modern-example`（8082，CONTENT）各是一个完整应用，
+> 打开 `http://localhost:8081/` 就是脚本维护台，可以在新旧接口之间切换着看同一批脚本。
 
 ### 1. 引入依赖
 
@@ -785,7 +790,10 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
   策略桥接、Web 装配（四个接口 Bean 是否就位、`legacy-api` / `web.enable` 两个开关、
   业务方声明同名 Bean 时以业务方的为准）；
 - interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
-  响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射。
+  响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射；
+- examples：同时是**示例的验收**与**API 的契约测试**（legacy 3 例 / modern 4 例）——
+  断言的是「照抄这个工程的写法能不能跑通」，所以框架改了签名它们会先红。
+  示例通过 `jacoco.skip=true` 排除在覆盖率口径外（演示代码不该参与框架的分母）。
 
 ## 十一、设计决策
 
