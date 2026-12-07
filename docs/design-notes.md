@@ -310,7 +310,62 @@ imports 移到 starter 后 infra 的测试类路径上根本没有它，而 infr
 **代价**：单独引 infra（不用 starter）的人需要自己 `@Import(ScriptAutoConfiguration.class)`、
 自建 `ScriptProperties` 或直接 `new` 各组件；单独引 interface 同理。这是刻意的——不提供隐式生效。
 
-## 13. 还没收敛的部分
+## 13. 框架包注册：别把 「配扫描路径」 留给业务方
+
+**问题**：`ScriptKeyRefEntity` / `ScriptMetadataEntity` 在 `com.codingapi.script.entity`，
+而 Spring Boot 扫实体只扫 `@SpringBootApplication` 所在的包。两边不相交时：
+
+- 表不会被建（`ddl-auto` 只在持久化单元内的实体上生效）；
+- `ScriptMetadataRegistrar` 启动末尾读 `t_script_metadata` 做引用校验 → 直接启动失败。
+
+用业务方视角实测（基包 `com.acme.demo`，不写任何扫描注解，`ddl-auto=create-drop`）：
+
+```
+Caused by: org.h2.jdbc.JdbcSQLSyntaxErrorException: Table "T_SCRIPT_METADATA" not found
+    at com.codingapi.script.metadata.ScriptMetadataRegistrar.validateEntityReferences
+```
+
+也就是说，第一版「引入 starter 就能用」这个承诺只在自己的测试工程里成立 —— 因为测试基包恰好是
+`com.codingapi.script`，把 infra 包顺带扫进去了，问题被掩盖。
+
+**做法**：`ImportBeanDefinitionRegistrar` + `AutoConfigurationPackages.register`。
+
+```java
+public class ScriptJpaPackageRegistrar implements ImportBeanDefinitionRegistrar {
+    @Override
+    public void registerBeanDefinitions(AnnotationMetadata metadata, BeanDefinitionRegistry registry) {
+        AutoConfigurationPackages.register(registry,
+                ScriptKeyRefEntity.class.getPackageName(),
+                ScriptKeyRefRepositoryImpl.class.getPackageName());
+    }
+}
+```
+
+注册进 `AutoConfigurationPackages` 后，`JpaBaseConfiguration#getPackagesToScan()` 拿到的是
+「业务包 + 框架包」的并集（Spring Boot 自己的 starter 也是这条路），Spring Data 的仓储扫描
+同样以它为默认基包。
+
+**几个刻意的选择**：
+
+| 选择 | 理由 |
+|---|---|
+| 放 starter，不放 infra | `AutoConfigurationPackages` 是装配层 API；infra 不引 autoconfigure，「引入即生效」那一半归 starter |
+| 包名从 `Class#getPackageName()` 取，不写字符串 | infra 挪包时注册自动跟着走，不会静默失效 |
+| 只注册 `entity` 与 `repository` 两个包 | 注册面越小越好；仓储包是为将来加 Spring Data 接口留的口子，当前框架仓储仍是 JDBC |
+| 与 `ScriptAutoConfiguration` 拆开 | 条件不同：那边要 DataSource + Hibernate，这边只要 Spring Data JPA 在场 |
+| `@ConditionalOnClass(name = ...)` 用字符串 | 业务方排除 JPA 时整段装配静默跳过，不因类缺失抛错 |
+
+**为什么不能直接 `EntityScanPackages.register`**：`@EntityScan` 一旦存在，
+`getPackagesToScan()` 就只看 `EntityScanPackages`，忽略 `AutoConfigurationPackages`。
+反过来在业务方**没有** `@EntityScan` 时抢先注册 `EntityScanPackages`，会让基包只剩框架包，
+业务实体全丢 —— 两种方向都是坑。所以只走 `AutoConfigurationPackages`（合并语义，安全），
+把 `@EntityScan` 的边界写进 README「已知边界」，让显式声明扫描路径的人自己补包。
+
+**代价**：框架包进了业务应用的扫描面。Spring Data 会多扫两个包（当前 0 个候选），
+Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
+换掉的是「每个接入方都要抄一遍 `@EntityScan`，漏抄就在启动或首次写脚本时炸」。
+
+## 14. 还没收敛的部分
 
 | 项 | 现状 | 建议 |
 |---|---|---|

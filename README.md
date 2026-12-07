@@ -43,6 +43,12 @@
 配套地，`ScriptMetadataRegistrar` 只接收 `metadataStrict` / `scanPackages` 两个基本参数，
 不反向依赖 starter 里的配置类 —— 否则会形成 `starter → infra → starter` 的环。
 
+**框架包也是「引入即生效」**：starter 在 `ScriptJpaAutoConfiguration` 里通过
+`ScriptJpaPackageRegistrar`（`ImportBeanDefinitionRegistrar`）把 `com.codingapi.script.entity`
+与 `com.codingapi.script.repository` 追加进 `AutoConfigurationPackages`。
+JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成「业务包 + 框架包」的并集，
+业务方不需要写 `@EntityScan` / `@EnableJpaRepositories` 指定框架路径。
+
 ## 三、快速开始
 
 ### 1. 引入依赖
@@ -57,7 +63,8 @@
 
 ### 2. 建表
 
-`ddl-auto` 交给 Hibernate 也可以，生产环境建议显式建表：
+`ddl-auto` 交给 Hibernate 也可以（框架实体会自动进持久化单元，见上一节），
+生产环境建议显式建表：
 
 ```sql
 create table t_script_key (
@@ -82,6 +89,9 @@ create table t_script_metadata (
 
 `meta_type` 刻意可为空：字段没有声明 `@GroovyScript(type)` 时框架只存正文，不猜类型。
 `status` 同样可空：`null` 与 `READY` 都表示正式脚本（老库加列不需要洗数据），只有 `DRAFT` 是草稿。
+
+> 手工建表时注意顺序：`ScriptMetadataRegistrar` 在启动末尾会读 `t_script_metadata` 做元数据校验，
+> 表不存在会直接启动失败。用 Flyway/Liquibase 时把两个建表脚本放在框架初始化之前。
 
 ### 3. 声明脚本类型（元数据）
 
@@ -727,6 +737,12 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
    如果新项目希望走标准状态码，可以在自己的 `@ControllerAdvice` 里读 `Response.success`
    重新映射，框架不强制。
 
+8. **显式 `@EntityScan` 会盖掉默认扫描包**：框架靠 `AutoConfigurationPackages` 蹭默认基包，
+   而 Spring Boot 的规则是「`EntityScanPackages` 非空时不再看 `AutoConfigurationPackages`」。
+   业务应用一旦自己写了 `@EntityScan`，就要把 `com.codingapi.script.entity` 一起列上，
+   否则表不会被建、实体也不进元模型（启动时会在 `ScriptMetadataRegistrar` 上暴露成「表不存在」）。
+   没写 `@EntityScan` 的应用不受影响。
+
 ## 十、测试
 
 ```bash
@@ -740,6 +756,8 @@ mvn clean test
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
   草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、策略 Bean → 静态上下文的桥接
   （集成测试在 starter，因为它要验证的是「引入 starter 后自动装配是否成立」）；
+- starter：`AutoConfigurationPackages` 注册（框架实体包/仓储包被追加、业务包不被覆盖）、
+  策略桥接；
 - interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射。
 
