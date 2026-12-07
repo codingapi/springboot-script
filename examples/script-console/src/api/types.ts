@@ -89,10 +89,11 @@ export interface PublishResult {
 }
 
 /**
- * 业务对象视图（两个示例同形）。
+ * 业务对象视图（三个示例同形）。
  *
  * legacy 只给 scriptKey（正文在脚本表里），modern 额外带 content；
- * 界面不依赖 content，统一按 key 回查 —— 这样一套代码两边都能跑。
+ * CONTENT 模式只给 content —— 业务侧本来就拿不到 key。
+ * 界面因此统一处理：有 key 就按 key 回查，没 key 就用对象上的正文。
  */
 export interface OrderVO {
     id: number;

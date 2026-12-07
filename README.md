@@ -64,8 +64,8 @@ JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成�
 ## 三、快速开始
 
 > 想先看到东西跑起来，直接跳 [`examples/`](examples/README.md)：
-> `legacy-example`（KEY）与 `modern-example`（REF）各是一个完整应用，**端口都是 8090**，
-> 同一时刻只能起一个（要并行就 `-Dspring-boot.run.arguments=--server.port=8091`）。
+> `key-example`（KEY）/ `content-example`（CONTENT）/ `ref-example`（REF）各是一个完整应用，
+> **端口都是 8090**，同一时刻只能起一个（要并行就 `-Dspring-boot.run.arguments=--server.port=8091`）。
 > 打开 `http://localhost:8090/` 就是脚本维护台，可以在新旧接口之间切换着看同一批脚本。
 > 界面是 React 19 + TypeScript + Vite（源码 `examples/script-console`），构建产物随 jar 一起发布，
 > 也可以用 `npm run dev` 单独起前端开发。
@@ -792,7 +792,7 @@ jacoco 只要有任一指令执行就算覆盖。门槛按 Codecov 的口径设�
   无 `ScriptExecutor` 时不装配、业务方声明同名 Bean 时以业务方的为准）；
 - interface（16 例）：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射；
-- examples（7 例）：同时是**示例的验收**与**API 的契约测试**（legacy 3 例 / modern 4 例）——
+- examples（12 例）：同时是**示例的验收**与**API 的契约测试**（key 3 例 / content 5 例 / ref 4 例）——
   断言的是「照抄这个工程的写法能不能跑通」，所以框架改了签名它们会先红。
   示例通过 `jacoco.skip=true` 排除在覆盖率口径外（演示代码不该参与框架的分母）。
 

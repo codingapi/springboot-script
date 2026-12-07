@@ -28,7 +28,11 @@ export function OrderPanel({ orders, activeId, onSelect, onRun, onNew }: Props) 
                             <div className="name">
                                 #{order.id} {order.name || '未命名'}
                             </div>
-                            <div className="sub">{order.scriptKey || '（无脚本）'}</div>
+                            {/* CONTENT 模式的业务对象拿不到 key（正文就在对象上），
+                                这时按「正文随对象加载」显示，而不是误报成「无脚本」 */}
+                            <div className="sub">
+                                {order.scriptKey || (order.content ? '正文随对象加载' : '（无脚本）')}
+                            </div>
                         </button>
                         <button
                             type="button"

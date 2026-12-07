@@ -14,11 +14,12 @@
     <artifactId>springboot-script-examples</artifactId>
     <packaging>pom</packaging>
     <name>springboot-script-examples</name>
-    <description>两套用法示例（KEY / CONTENT）与一套共享的脚本维护界面</description>
+    <description>三种脚本字段模式（KEY / CONTENT / REF）各一个可运行示例，外加一套共享的脚本维护界面</description>
 
     <modules>
-        <module>legacy-example</module>
-        <module>modern-example</module>
+        <module>key-example</module>
+        <module>content-example</module>
+        <module>ref-example</module>
     </modules>
 
     <properties>
