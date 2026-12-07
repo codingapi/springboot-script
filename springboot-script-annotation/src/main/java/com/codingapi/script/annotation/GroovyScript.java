@@ -21,7 +21,7 @@ import java.lang.annotation.*;
 public @interface GroovyScript {
 
     /**
-     * 元信息类型，对应 {@link ScriptType#type()}，用于取主函数名与出入参。
+     * 元信息类型，对应 {@code ScriptMetadata} 的 {@code type}，用于取主函数名与出入参。
      * <p>
      * 留空表示不关联元数据：脚本照样落库与执行（整体运行），只是拿不到类型约束。
      */

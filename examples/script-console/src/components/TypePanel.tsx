@@ -13,7 +13,7 @@ export function TypePanel({ types, listTypes, activeType, onPick }: Props) {
     if (!listTypes) {
         hint = '旧接口没有类型列表：它按 key 反查元数据，所以入口只能是业务对象。';
     } else if (types.length === 0) {
-        hint = '没有扫描到 @ScriptType 声明';
+        hint = '没有注册到 ScriptMetadataProvider';
     } else {
         hint = '点类型可新建一个还没挂到业务对象的脚本';
     }

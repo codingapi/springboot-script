@@ -1,7 +1,5 @@
 package com.codingapi.script.controller;
 
-import com.codingapi.script.annotation.ScriptBind;
-import com.codingapi.script.annotation.ScriptType;
 import com.codingapi.script.context.GroovyMetadataContext;
 import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.context.ScriptMetadataContext;
@@ -32,12 +30,6 @@ public class ScriptControllerTest {
         private String name;
     }
 
-    @ScriptType(type = "order", method = "execute", description = "订单脚本")
-    public static class OrderDeclaration {
-        @ScriptBind
-        private BindOrder order;
-    }
-
     private InMemoryScriptRepository repository;
 
     private MockMvc mockMvc;
@@ -48,11 +40,16 @@ public class ScriptControllerTest {
         ScriptKeyRefContext.getInstance().register(this.repository);
 
         ScriptMetadataContext.getInstance().clear();
-        ScriptMetadataContext.getInstance().register(
-                com.codingapi.script.scanner.ScriptMetadataScanner.scan(OrderDeclaration.class));
+        com.codingapi.script.domain.ScriptMetadata metadata = com.codingapi.script.domain.ScriptMetadata
+                .builder("order")
+                .method("execute")
+                .description("订单脚本")
+                .binds(Map.of("order", BindOrder.class))
+                .build();
+        ScriptMetadataContext.getInstance().register(metadata);
         GroovyMetadataContext.getInstance().clear();
         GroovyMetadataContext.getInstance().register("order",
-                com.codingapi.script.scanner.GroovyMetadataScanner.scan(OrderDeclaration.class));
+                com.codingapi.script.scanner.GroovyMetadataScanner.scan(metadata));
 
         this.mockMvc = MockMvcBuilders.standaloneSetup(
                         new ScriptMetadataController(),

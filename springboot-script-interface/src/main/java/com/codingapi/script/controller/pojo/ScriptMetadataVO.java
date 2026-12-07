@@ -77,7 +77,8 @@ public class ScriptMetadataVO {
             return List.of();
         }
         return values.entrySet().stream()
-                .map(entry -> new FieldVO(entry.getKey(), entry.getValue().getSimpleName()))
+                .map(entry -> new FieldVO(entry.getKey(),
+                        entry.getValue() == null ? null : entry.getValue().getSimpleName()))
                 .toList();
     }
 }

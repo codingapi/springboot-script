@@ -27,7 +27,7 @@ public final class ScriptErrorCodes {
     public static final String COMPILE_ERROR = "script.compile.error";
 
     /**
-     * 元数据缺失：字段没有声明 {@code @GroovyScript(type)}，或声明类没被扫描到
+     * 元数据缺失：字段没有声明 {@code @GroovyScript(type)}，或该 type 没有被 {@code ScriptMetadataProvider} 定义
      */
     public static final String METADATA_NULL = "script.metadata.null";
 

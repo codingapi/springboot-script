@@ -5,36 +5,20 @@ import com.codingapi.script.domain.Order;
 import com.codingapi.script.domain.ScriptMetadata;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * 元数据注册：启动扫描声明类 → 内存上下文 + 元数据表
+ * 元数据注册：启动时收集 provider → 内存上下文（不落库）
  */
 @SpringBootTest
 public class ScriptMetadataRegistrationTest {
-
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
 
     private ScriptMetadataContext context() {
         return ScriptMetadataContext.getInstance();
     }
 
-    private int metadataRows(String type) {
-        Integer count = jdbcTemplate.queryForObject(
-                "select count(*) from t_script_metadata where type = ?", Integer.class, type);
-        return count == null ? 0 : count;
-    }
-
-    private int totalRows() {
-        Integer count = jdbcTemplate.queryForObject("select count(*) from t_script_metadata", Integer.class);
-        return count == null ? 0 : count;
-    }
-
     @Test
-    public void shouldRegisterDeclaredMetadataOnStartup() {
+    public void shouldRegisterProvidedMetadataOnStartup() {
         ScriptMetadata order = context().getByType("order");
         Assertions.assertNotNull(order);
         Assertions.assertEquals("execute", order.getMethod());
@@ -50,35 +34,21 @@ public class ScriptMetadataRegistrationTest {
     }
 
     @Test
-    public void shouldPersistMetadataIntoTable() {
-        Assertions.assertEquals(1, metadataRows("order"));
-        Assertions.assertEquals(1, metadataRows("order-line"));
+    public void shouldRegisterEveryProvidedType() {
+        Assertions.assertNotNull(context().getByType("plain-run"), "只声明类型、不声明主函数的也要注册");
         Assertions.assertFalse(context().list().isEmpty());
     }
 
     @Test
     public void shouldBeIdempotentOnReRegister() {
         ScriptMetadata metadata = context().getByType("order");
-        int before = totalRows();
+        int before = context().list().size();
 
-        context().save(metadata);
-        context().save(metadata);
+        context().register(metadata);
+        context().register(metadata);
 
-        Assertions.assertEquals(before, totalRows());
+        Assertions.assertEquals(before, context().list().size());
         Assertions.assertEquals("execute", context().getByType("order").getMethod());
-    }
-
-    /**
-     * 内存注册表为空时必须回源仓储，避免多实例/重启后取不到元数据
-     */
-    @Test
-    public void shouldFallbackToRepositoryWhenMemoryCleared() {
-        context().clear();
-
-        ScriptMetadata order = context().getByType("order");
-        Assertions.assertNotNull(order);
-        Assertions.assertEquals("execute", order.getMethod());
-        Assertions.assertEquals(Order.class, order.getBinds().get("order"));
     }
 
     @Test

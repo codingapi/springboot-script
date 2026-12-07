@@ -78,7 +78,7 @@ public class GroovyScriptCompatController {
      * 读取元数据
      * <p>
      * 旧框架的元数据挂在脚本对象上（{@code GroovyScript} 自带 method/returnType），
-     * 新框架把它拆到了 {@code @ScriptType} 声明类，因此这里要先由 key 反查 {@code meta_type}。
+     * 新框架把它拆到了独立的元数据里，因此这里要先由 key 反查 {@code meta_type}。
      * 返回结构保持旧的 {@code GroovyMetadata}（{@code mainMethod}/{@code returnType}/...），前端不用改。
      *
      * @param key 脚本 key

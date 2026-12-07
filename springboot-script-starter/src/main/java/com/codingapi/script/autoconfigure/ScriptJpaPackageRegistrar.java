@@ -33,7 +33,7 @@ public class ScriptJpaPackageRegistrar implements ImportBeanDefinitionRegistrar 
     @Override
     public void registerBeanDefinitions(AnnotationMetadata metadata, BeanDefinitionRegistry registry) {
         AutoConfigurationPackages.register(registry,
-                // 实体包：t_script_key / t_script_metadata 的表结构、JPA 元模型
+                // 实体包：t_script_key 的表结构、JPA 元模型（元数据是纯内存的，没有实体）
                 ScriptKeyRefEntity.class.getPackageName(),
                 // 仓储包：框架自己的仓储实现所在包，将来若加 Spring Data 接口可被直接扫到
                 ScriptKeyRefRepositoryImpl.class.getPackageName());
