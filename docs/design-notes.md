@@ -310,6 +310,34 @@ imports 移到 starter 后 infra 的测试类路径上根本没有它，而 infr
 **代价**：单独引 infra（不用 starter）的人需要自己 `@Import(ScriptAutoConfiguration.class)`、
 自建 `ScriptProperties` 或直接 `new` 各组件；单独引 interface 同理。这是刻意的——不提供隐式生效。
 
+**补记：接口层改用包扫描注册**。第一版是逐个 `@Bean` 声明三个控制器加一个异常处理，
+加一个接口就要回来改一次装配类；而 `@ConditionalOnMissingBean` 让「业务方声明同名 Bean」
+能静默替换控制器 —— 控制器是框架自己的端点，这个替换语义没有实际价值。现在改成：
+
+```java
+@AutoConfiguration(after = ScriptAutoConfiguration.class)
+@ConditionalOnWebApplication(type = SERVLET)
+@ConditionalOnClass(name = "org.springframework.web.servlet.DispatcherServlet")
+@ConditionalOnBean(ScriptExecutor.class)
+@ConditionalOnProperty(prefix = "codingapi.script.web", name = "enable", havingValue = "true", matchIfMissing = true)
+@ComponentScan(basePackageClasses = ScriptController.class)
+public class ScriptWebAutoConfiguration {
+}
+```
+
+几个细节：
+
+| 细节 | 说明 |
+|---|---|
+| `basePackageClasses` 而不是字符串 | 接口层挪包时扫描范围跟着走；顺带扫 `pojo` 子包（无组件注解，不产生 Bean） |
+| 类级条件仍留在装配层 | 非 Web、没有 `ScriptExecutor`、`web.enable=false` 时整段不生效，扫描根本不会发生 |
+| `legacy-api` 开关挪到控制器类上 | 包扫描没法按属性摘掉单个组件，只能给 `GroovyScriptCompatController` 自己加 `@ConditionalOnProperty`；`@Conditional` 对扫描到的组件同样生效 |
+| 构造器注入靠单构造器 | 控制器都是 `@AllArgsConstructor`，Spring 4.3+ 单构造器隐式注入，不需要 `@Autowired` |
+
+**代价**：控制器不再可被业务方 Bean 覆盖（`@ComponentScan` 与 `@ConditionalOnMissingBean` 不叠加），
+要换就关掉 web 装配自己写。用例（`ScriptWebAutoConfigurationTest`）守着「扫到了」这件事 ——
+扫描失效的症状是接口 404 而不是启动报错，这类错误最难在测试里被发现。
+
 ## 13. 框架包注册：别把 「配扫描路径」 留给业务方
 
 **问题**：`ScriptKeyRefEntity` / `ScriptMetadataEntity` 在 `com.codingapi.script.entity`，

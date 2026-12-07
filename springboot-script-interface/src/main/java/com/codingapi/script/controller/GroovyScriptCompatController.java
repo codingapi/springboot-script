@@ -12,6 +12,7 @@ import com.codingapi.script.schema.GroovyMetadata;
 import com.codingapi.springboot.framework.dto.response.Response;
 import com.codingapi.springboot.framework.dto.response.SingleResponse;
 import lombok.AllArgsConstructor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,6 +33,10 @@ import org.springframework.web.bind.annotation.RestController;
  * 新功能（草稿、按 type 取元数据、按字段值执行）走 {@code /api/script/*}，两边共用同一套存储与缓存。
  * <p>
  * 关闭方式：{@code codingapi.script.web.legacy-api=false}。
+ * <p>
+ * 开关写在类上而不是装配类上，是为了让接口层整体走包扫描（见 starter 的
+ * {@code ScriptWebAutoConfiguration}）：{@code @Conditional} 对扫描到的组件同样生效，
+ * 关掉时这个 Bean 根本不会被注册。
  *
  * @see ScriptController 新接口
  */
@@ -39,6 +44,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/groovy-script")
 @AllArgsConstructor
+@ConditionalOnProperty(prefix = "codingapi.script.web", name = "legacy-api",
+        havingValue = "true", matchIfMissing = true)
 public class GroovyScriptCompatController {
 
     private final ScriptExecutor scriptExecutor;
