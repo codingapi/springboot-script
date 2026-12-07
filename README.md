@@ -99,6 +99,8 @@ create table t_script_key (
 
 `meta_type` 刻意可为空：字段没有声明 `@GroovyScript(type)` 时框架只存正文，不猜类型。
 `status` 同样可空：`null` 与 `READY` 都表示正式脚本（老库加列不需要洗数据），只有 `DRAFT` 是草稿。
+取值由枚举 `ScriptStatus` 定义，落库形态是枚举名（`ScriptStatus.READY.name()` / `ScriptStatus.DRAFT.name()`），
+读取用 `ScriptStatus.of(value)` —— 它把 `null` 与空串归为 `READY`，遇到未知值直接抛异常而不是静默降级。
 
 > 只有 `t_script_key` 一张表。脚本元数据**不落库** —— 它由 `ScriptMetadataProvider` 在代码里定义，
 > 启动时收集进内存上下文，没有表结构需要维护。
