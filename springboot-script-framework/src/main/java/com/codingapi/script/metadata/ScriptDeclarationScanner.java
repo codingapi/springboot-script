@@ -1,8 +1,7 @@
 package com.codingapi.script.metadata;
 
 import com.codingapi.script.annotation.ScriptType;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
 
@@ -16,9 +15,8 @@ import java.util.Set;
  * 用于声明类不是 Spring Bean 的场景（纯 POJO、第三方 jar），
  * 避免为了注册元数据强行把声明类塞进容器。
  */
+@Slf4j
 public final class ScriptDeclarationScanner {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptDeclarationScanner.class);
 
     private ScriptDeclarationScanner() {
     }

@@ -7,8 +7,7 @@ import com.codingapi.script.repository.ScriptKeyRefRepository;
 import com.codingapi.script.scanner.ScriptRefField;
 import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import lombok.Getter;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -35,9 +34,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *     <li>直接调用本上下文的方法。</li>
  * </ol>
  */
+@Slf4j
 public class ScriptKeyRefContext {
-
-    private static final Logger log = LoggerFactory.getLogger(ScriptKeyRefContext.class);
 
     @Getter
     private final static ScriptKeyRefContext instance = new ScriptKeyRefContext();
