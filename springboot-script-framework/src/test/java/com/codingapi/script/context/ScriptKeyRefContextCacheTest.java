@@ -121,6 +121,21 @@ public class ScriptKeyRefContextCacheTest {
         }
 
         @Override
+        public void saveDraft(String metaType, ScriptKeyRef ref) {
+            save(metaType, ref);
+        }
+
+        @Override
+        public boolean markReady(String key) {
+            return false;
+        }
+
+        @Override
+        public int deleteDraftsBefore(long time) {
+            return 0;
+        }
+
+        @Override
         public ScriptKeyRef getByKey(String key) {
             this.reads++;
             String content = this.rows.get(key);

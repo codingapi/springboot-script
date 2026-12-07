@@ -56,4 +56,14 @@ public class ScriptKeyRefEntity {
      */
     @Column(name = "update_time")
     private long updateTime;
+
+    /**
+     * 状态：{@code READY} / {@code DRAFT}
+     * <p>
+     * 可空是刻意的：升级前的历史行没有这一列，ddl-auto 只会加一个可空列，
+     * 存量行读出来是 null，语义等同 {@code READY}（见 {@code ScriptStatus#isDraft}）。
+     * 这样就避免了「加非空列导致升级失败」和「必须洗数据」两件事。
+     */
+    @Column(name = "status", length = 16)
+    private String status;
 }

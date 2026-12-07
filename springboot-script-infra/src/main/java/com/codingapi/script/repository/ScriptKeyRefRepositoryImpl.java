@@ -1,6 +1,7 @@
 package com.codingapi.script.repository;
 
 import com.codingapi.script.domain.ScriptKeyRef;
+import com.codingapi.script.domain.ScriptStatus;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcOperations;
 
@@ -20,10 +21,25 @@ import java.util.List;
 public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
 
     private static final String UPSERT_UPDATE =
-            "update t_script_key set content = ?, meta_type = coalesce(?, meta_type), update_time = ? where id = ?";
+            "update t_script_key set content = ?, meta_type = coalesce(?, meta_type), update_time = ?, status = ? where id = ?";
 
     private static final String INSERT =
-            "insert into t_script_key (id, meta_type, content, update_time) values (?, ?, ?, ?)";
+            "insert into t_script_key (id, meta_type, content, update_time, status) values (?, ?, ?, ?, ?)";
+
+    /**
+     * 草稿编辑：只覆盖正文，保留原状态（正式脚本不会因为再次保存而退化为草稿）
+     */
+    private static final String DRAFT_UPDATE =
+            "update t_script_key set content = ?, meta_type = coalesce(?, meta_type), update_time = ? where id = ?";
+
+    /**
+     * 只改状态，不动正文与 key —— 晋升不影响业务对象里已保存的 key
+     */
+    private static final String MARK_READY =
+            "update t_script_key set status = ? where id = ? and (status is null or status <> ?)";
+
+    private static final String DELETE_EXPIRED_DRAFTS =
+            "delete from t_script_key where status = ? and update_time < ?";
 
     private static final String SELECT_BY_KEY = "select id, content from t_script_key where id = ?";
 
@@ -37,18 +53,49 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
 
     @Override
     public void save(String metaType, ScriptKeyRef scriptKeyRef) {
+        upsert(metaType, scriptKeyRef, ScriptStatus.READY);
+    }
+
+    @Override
+    public void saveDraft(String metaType, ScriptKeyRef scriptKeyRef) {
         String key = scriptKeyRef.key();
         String content = scriptKeyRef.content() == null ? "" : scriptKeyRef.content();
         long now = System.currentTimeMillis();
-        int updated = jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, key);
+        int updated = jdbcTemplate.update(DRAFT_UPDATE, content, metaType, now, key);
         if (updated > 0) {
             return;
         }
         try {
-            jdbcTemplate.update(INSERT, key, metaType, content, now);
+            jdbcTemplate.update(INSERT, key, metaType, content, now, ScriptStatus.DRAFT);
         } catch (DuplicateKeyException e) {
             // 并发下另一条链路已经插入，回退为覆盖
-            jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, key);
+            jdbcTemplate.update(DRAFT_UPDATE, content, metaType, now, key);
+        }
+    }
+
+    @Override
+    public boolean markReady(String key) {
+        return jdbcTemplate.update(MARK_READY, ScriptStatus.READY, key, ScriptStatus.READY) > 0;
+    }
+
+    @Override
+    public int deleteDraftsBefore(long time) {
+        return jdbcTemplate.update(DELETE_EXPIRED_DRAFTS, ScriptStatus.DRAFT, time);
+    }
+
+    private void upsert(String metaType, ScriptKeyRef scriptKeyRef, String status) {
+        String key = scriptKeyRef.key();
+        String content = scriptKeyRef.content() == null ? "" : scriptKeyRef.content();
+        long now = System.currentTimeMillis();
+        int updated = jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, status, key);
+        if (updated > 0) {
+            return;
+        }
+        try {
+            jdbcTemplate.update(INSERT, key, metaType, content, now, status);
+        } catch (DuplicateKeyException e) {
+            // 并发下另一条链路已经插入，回退为覆盖
+            jdbcTemplate.update(UPSERT_UPDATE, content, metaType, now, status, key);
         }
     }
 

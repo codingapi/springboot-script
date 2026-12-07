@@ -170,6 +170,48 @@ public class ScriptControllerTest {
                 .andExpect(jsonPath("$.message").exists());
     }
 
+    @Test
+    public void shouldSaveDraftThenPublish() throws Exception {
+        String body = mockMvc.perform(MockMvcRequestBuilders.post("/api/script/draft")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"order\",\"content\":\"def execute() { 1 }\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.key").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+
+        String key = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("key").asText();
+        Assertions.assertTrue(this.repository.drafts.contains(key), "草稿状态应被记录");
+
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script/" + key + "/publish"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.key").value(key))
+                .andExpect(jsonPath("$.promoted").value(true));
+
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script/" + key + "/publish"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.promoted").value(false));
+    }
+
+    @Test
+    public void shouldReadDraftContentViaSameKey() throws Exception {
+        String body = mockMvc.perform(MockMvcRequestBuilders.post("/api/script/draft")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"order\",\"content\":\"def execute() { 2 }\"}"))
+                .andReturn().getResponse().getContentAsString();
+
+        String key = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("key").asText();
+
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/" + key))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").value("def execute() { 2 }"));
+    }
+
+    @Test
+    public void should404WhenPublishingUnknownKey() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script/none/publish"))
+                .andExpect(status().isNotFound());
+    }
+
     /**
      * 内存仓储：接口层不需要真库
      */
@@ -177,9 +219,41 @@ public class ScriptControllerTest {
 
         private final Map<String, String> rows = new LinkedHashMap<>();
 
+        /**
+         * 草稿 key 集合（内存实现不模拟时间，只模拟状态）
+         */
+        private final java.util.Set<String> drafts = new java.util.LinkedHashSet<>();
+
         @Override
         public void save(String metaType, com.codingapi.script.domain.ScriptKeyRef ref) {
             this.rows.put(ref.key(), ref.content());
+            this.drafts.remove(ref.key());
+        }
+
+        @Override
+        public void saveDraft(String metaType, com.codingapi.script.domain.ScriptKeyRef ref) {
+            boolean existed = this.rows.containsKey(ref.key());
+            this.rows.put(ref.key(), ref.content());
+            // 已存在的正式脚本不会因为再次保存而退化为草稿
+            if (!existed) {
+                this.drafts.add(ref.key());
+            }
+        }
+
+        @Override
+        public boolean markReady(String key) {
+            return this.drafts.remove(key);
+        }
+
+        @Override
+        public int deleteDraftsBefore(long time) {
+            int deleted = 0;
+            for (String key : new java.util.ArrayList<>(this.drafts)) {
+                this.drafts.remove(key);
+                this.rows.remove(key);
+                deleted++;
+            }
+            return deleted;
         }
 
         @Override

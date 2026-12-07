@@ -126,13 +126,16 @@ public class ScriptKeyRefContext {
     /**
      * 扫描目标对象（含子对象与集合元素）上的脚本字段并持久化。
      * <p>
-     * 只有 CONTENT 模式会写库；KEY 模式按 {@link #setKeyStrict(boolean)} 决定是否校验引用存在。
+     * 只有 CONTENT 模式会写库；KEY 模式做两件事：把引用到的草稿晋升为正式脚本，
+     * 再按 {@link #setKeyStrict(boolean)} 决定是否校验引用存在。
      *
      * @param target 业务对象（聚合根）
      */
     public void persist(Object target) {
         for (ScriptRefField field : ScriptRefFieldScanner.scan(target)) {
             if (field.isKeyMode()) {
+                // KEY 模式被业务对象真正引用，说明草稿已被采纳 —— 就地晋升，key 不变
+                promote(field.key());
                 validateKeyReference(field);
                 continue;
             }
@@ -174,6 +177,77 @@ public class ScriptKeyRefContext {
         evictAndBroadcast(ref.key());
         log.debug("脚本覆盖完成, metaType:{}, key:{}", metaType, ref.key());
         return ref;
+    }
+
+    /**
+     * 保存草稿并返回（新建时 key 已回填）。
+     * <p>
+     * 草稿解决的是这个场景：<b>新建业务对象时脚本就需要有地方暂存，而业务对象最终可能不保存</b>。
+     * 草稿与正式脚本共用同一张表、同一套列，只有状态不同，因此：
+     * <ul>
+     *     <li>key 在创建草稿时就已固定，编辑正文、后续晋升都不换 key，业务对象里存的 key 永不失效；</li>
+     *     <li>业务对象一旦带着这个 key 落库（KEY 模式引用，或 CONTENT 模式持久化正文），
+     *     框架就地把它晋升为正式脚本（见 {@link #persist(Object)}）；</li>
+     *     <li>始终没被引用的草稿由 {@link #deleteExpiredDrafts(long)} 按存活时长清理，
+     *     不会在库里堆积。</li>
+     * </ul>
+     * 对已存在的 key 再次调用只覆盖正文并保留原状态，正式脚本不会因此退化为草稿。
+     *
+     * @param metaType 元信息类型，可为 null
+     * @param ref      脚本引用
+     * @return 保存后的脚本引用（key 非空），入参为 null 时返回 null
+     */
+    public ScriptKeyRef saveDraft(String metaType, ScriptKeyRef ref) {
+        if (ref == null) {
+            return null;
+        }
+        if (ref.isNew()) {
+            ref.bindKey(ScriptKeyGeneratorContext.getInstance().generate(metaType));
+        }
+        repository().saveDraft(metaType, ref);
+        evictAndBroadcast(ref.key());
+        log.debug("脚本草稿保存完成, metaType:{}, key:{}", metaType, ref.key());
+        return ref;
+    }
+
+    /**
+     * 把草稿晋升为正式脚本（只改状态，不改 key、不改正文）
+     *
+     * @param key 脚本 key
+     * @return true 表示本次确实发生了状态变更；key 不存在或已是正式脚本时返回 false
+     */
+    public boolean promote(String key) {
+        if (key == null || key.isBlank()) {
+            return false;
+        }
+        boolean promoted = repository().markReady(key);
+        if (promoted) {
+            evictAndBroadcast(key);
+            log.debug("脚本草稿已晋升, key:{}", key);
+        }
+        return promoted;
+    }
+
+    /**
+     * 删除超过存活时长仍未被引用的草稿。
+     * <p>
+     * 正式脚本不受影响：判定条件是「状态是草稿且更新时间早于截止时刻」。
+     * 清理会顺手清空本地正文缓存 —— 被删掉的行曾经可能被读取并缓存过。
+     *
+     * @param ttlMillis 存活时长（毫秒），{@code <=0} 表示不清理，直接返回 0
+     * @return 删除行数
+     */
+    public int deleteExpiredDrafts(long ttlMillis) {
+        if (ttlMillis <= 0) {
+            return 0;
+        }
+        long before = System.currentTimeMillis() - ttlMillis;
+        int deleted = repository().deleteDraftsBefore(before);
+        if (deleted > 0) {
+            this.cache.clear();
+            log.info("清理过期脚本草稿 {} 条, 截止时间:{}", deleted, before);
+        }
+        return deleted;
     }
 
     /**

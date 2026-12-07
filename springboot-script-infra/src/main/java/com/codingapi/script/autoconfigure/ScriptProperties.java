@@ -4,6 +4,7 @@ import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -42,5 +43,41 @@ public class ScriptProperties {
      * 关闭时只把字段值当 key 原样存下（与旧框架行为一致）。
      */
     private boolean keyStrict = false;
+
+    /**
+     * 草稿相关配置
+     */
+    private Draft draft = new Draft();
+
+    /**
+     * 草稿配置。
+     * <p>
+     * 草稿用于「新建业务对象时脚本需要暂存，但业务对象最终可能不保存」的场景：
+     * 脚本先以 {@code DRAFT} 状态落库并拿到<b>最终</b> key，业务对象一旦引用就晋升为正式脚本，
+     * 始终没人引用的草稿按存活时长自动清理。
+     */
+    @Setter
+    @Getter
+    public static class Draft {
+
+        /**
+         * 草稿存活时长：超过该时长仍未被业务对象引用的草稿会被删除。
+         * <p>
+         * 默认 24 小时；{@code 0} 或负数表示不清理（需要自己兜底，
+         * 否则放弃创建的业务对象会在库里留下无主脚本）。
+         */
+        private Duration ttl = Duration.ofHours(24);
+
+        /**
+         * 清理任务执行间隔，默认 10 分钟
+         */
+        private Duration cleanInterval = Duration.ofMinutes(10);
+
+        /**
+         * 是否启用自动清理，默认开启。关闭后仍可手工调用
+         * {@code ScriptKeyRefContext#deleteExpiredDrafts} 或 {@code ScriptDraftCleaner#clean}
+         */
+        private boolean cleanEnabled = true;
+    }
 
 }

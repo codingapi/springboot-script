@@ -5,22 +5,54 @@ import com.codingapi.script.domain.ScriptKeyRef;
 /**
  * 脚本数据仓储（只负责脚本行的增删查，不承担 key 的生成与生命周期）
  * <p>
- * 实现必须满足两条：
+ * 实现必须满足三条：
  * <ol>
  *     <li>{@link #save} 是 upsert 语义 —— 框架会「每次保存都写一遍」，不区分新增与更新；</li>
  *     <li>写入必须能在 JPA flush 期间安全执行（实体监听器里会调用），
- *     不能在 ORM 的 ActionQueue 上追加动作 —— 那类写入会被静默丢弃。</li>
+ *     不能在 ORM 的 ActionQueue 上追加动作 —— 那类写入会被静默丢弃；</li>
+ *     <li>状态列缺失（历史行）必须当作正式脚本处理，不能因为升级而丢脚本。</li>
  * </ol>
  */
 public interface ScriptKeyRefRepository {
 
     /**
-     * 保存脚本（key 已存在则整行覆盖，不存在则新增）
+     * 保存脚本（key 已存在则整行覆盖，不存在则新增），并标记为正式脚本
      *
      * @param metaType     元信息类型，可为 null（字段未声明 {@code @GroovyScript(type)} 时）
      * @param scriptKeyRef 脚本引用（key 必须非空）
      */
     void save(String metaType, ScriptKeyRef scriptKeyRef);
+
+    /**
+     * 保存草稿。
+     * <p>
+     * 与 {@link #save} 的区别只有状态：
+     * <ul>
+     *     <li>key 不存在 → 新增一行，状态为 {@code DRAFT}；</li>
+     *     <li>key 已存在 → 只覆盖正文，<b>保留原状态</b>（正式脚本不会因为再次保存而退化为草稿）。</li>
+     * </ul>
+     * key 在草稿创建时就已固定，晋升不换 key。
+     *
+     * @param metaType     元信息类型，可为 null
+     * @param scriptKeyRef 脚本引用（key 必须非空）
+     */
+    void saveDraft(String metaType, ScriptKeyRef scriptKeyRef);
+
+    /**
+     * 把草稿转为正式脚本（只改状态，不动正文与 key）
+     *
+     * @param key 脚本 key
+     * @return true 表示本次确实发生了状态变更；key 不存在或已是正式脚本时返回 false
+     */
+    boolean markReady(String key);
+
+    /**
+     * 删除更新时间早于指定时刻的草稿（正式脚本不受影响）
+     *
+     * @param time 时间戳（毫秒），删除 update_time 小于该值的草稿
+     * @return 删除行数
+     */
+    int deleteDraftsBefore(long time);
 
     /**
      * 按 key 获取脚本

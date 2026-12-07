@@ -2,6 +2,7 @@ package com.codingapi.script.autoconfigure;
 
 import com.codingapi.script.context.ScriptKeyRefContext;
 import com.codingapi.script.context.ScriptMetadataContext;
+import com.codingapi.script.draft.ScriptDraftCleaner;
 import com.codingapi.script.executor.ScriptExecutor;
 import com.codingapi.script.listener.ScriptEntityInterceptor;
 import com.codingapi.script.metadata.ScriptMetadataRegistrar;
@@ -72,6 +73,22 @@ public class ScriptAutoConfiguration {
     @ConditionalOnMissingBean
     public ScriptExecutor scriptExecutor() {
         return new ScriptExecutor();
+    }
+
+    /**
+     * 草稿回收器：清理「一直没被业务对象引用」的过期草稿。
+     * <p>
+     * 默认开启；{@code codingapi.script.draft.clean-enabled=false} 可关闭，
+     * {@code codingapi.script.draft.ttl} 控制存活时长（默认 24h）。
+     */
+    @Bean(initMethod = "start", destroyMethod = "stop")
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "codingapi.script.draft", name = "clean-enabled",
+            havingValue = "true", matchIfMissing = true)
+    public ScriptDraftCleaner scriptDraftCleaner(ScriptProperties scriptProperties) {
+        ScriptProperties.Draft draft = scriptProperties.getDraft();
+        return new ScriptDraftCleaner(ScriptKeyRefContext.getInstance(),
+                draft.getTtl().toMillis(), draft.getCleanInterval().toMillis());
     }
 
     @Bean

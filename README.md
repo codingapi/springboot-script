@@ -219,7 +219,7 @@ scriptGateway.invokeField("order", order.getScript(), binds, args);
 
 | 触发 | 行为 |
 |---|---|
-| `insert` / `update` | 扫对象图上的脚本字段：CONTENT 写脚本行并回填 key；KEY 只校验（可选） |
+| `insert` / `update` | 扫对象图上的脚本字段：CONTENT 写脚本行并回填 key；KEY 把引用到的草稿晋升为正式脚本，并按需校验 |
 | `delete` | CONTENT 字段级联删除脚本；KEY 字段不删 |
 | `select` | 通过 `AttributeConverter` 把列里的 key 读成正文（走 LRU 缓存） |
 
@@ -236,6 +236,38 @@ scriptGateway.invokeField("order", order.getScript(), binds, args);
 
 脏检查依赖调用方在正确时机触发（转换器/监听器/仓储），一旦漏掉就是**静默丢数据**；
 相比之下多一次 `update` 的代价可以忽略。这是刻意的取舍。
+
+### 草稿：业务对象还没落库，脚本先有地方暂存
+
+「新建业务对象时脚本就要初始化，但用户可能最终点取消」这个时序，KEY 模式自己解决不了：
+`String` 字段只能放 key，正文字面上没有地方待。草稿机制补的就是这一段。
+
+**草稿是状态，不是另一种 key**：创建草稿时就生成最终 key，编辑正文、晋升都不换 key，
+所以业务对象里存下的 key 永远不会失效。
+
+```java
+// ① 业务对象还在内存里（甚至是前端表单），脚本先以草稿落库并拿到 key
+ScriptKeyRef draft = ScriptKeyRefContext.getInstance()
+        .saveDraft("order", ScriptKeyRef.of("def execute(n) { 'hi ' + n }"));
+
+// ② 把 key 挂在还没保存的业务对象上
+order.setScript(draft.key());
+
+// ③ 业务对象一旦落库，框架在同一次 flush 里把草稿晋升为正式脚本（只改状态）
+orderRepository.save(order);
+```
+
+业务对象最终没保存怎么办：草稿会按存活时长自动清理（默认 24 小时，每 10 分钟扫一次），
+库里不会留下无主脚本。**正式脚本永远不在清理范围内**。
+
+| 场景 | 怎么走 |
+|---|---|
+| 脚本随业务对象一起写、一起删 | 用 CONTENT，事务天然保证「要么都有、要么都没有」，不需要草稿 |
+| 脚本先暂存、业务对象可能不保存 | 用 `saveDraft`，业务对象落库时自动晋升 |
+| 编辑器多步保存（草稿态可见、发布才生效） | 用 `saveDraft` + `POST /api/script/{key}/publish` |
+
+草稿与正式脚本共用同一张表、同一套列，只有 `status` 列不同（历史行 `status` 为 `null`，等同正式），
+所以升级不需要洗数据。
 
 ### 缓存
 
@@ -254,6 +286,8 @@ scriptGateway.invokeField("order", order.getScript(), binds, args);
 | GET | `/api/script/metadata/{type}/schema` | 编辑器 schema（绑定字段、可调函数、参数说明） |
 | GET | `/api/script/{key}` | 读脚本正文 |
 | POST | `/api/script` | 保存：不带 `key` 新建（框架生成），带 `key` 覆盖正文 |
+| POST | `/api/script/draft` | 保存草稿：同上，但落库状态为 `DRAFT` |
+| POST | `/api/script/{key}/publish` | 立即发布草稿（业务对象保存时会自动晋升，这个接口用于先发布后建对象） |
 | POST | `/api/script/compile` | 语法校验（不落库） |
 | POST | `/api/script/execute` | 试运行（`binds` 按元数据声明的类型反序列化） |
 
@@ -266,6 +300,9 @@ scriptGateway.invokeField("order", order.getScript(), binds, args);
 | `codingapi.script.entity-interceptor` | `true` | 是否注册 Hibernate 拦截器自动处理脚本 |
 | `codingapi.script.cache-size` | `1000` | 正文 LRU 上限，`<=0` 用默认值 |
 | `codingapi.script.key-strict` | `false` | KEY 模式引用的 key 不存在时，保存业务对象直接失败 |
+| `codingapi.script.draft.ttl` | `24h` | 草稿存活时长，超时未被人引用则删除；`0`/负数表示不清理 |
+| `codingapi.script.draft.clean-interval` | `10m` | 草稿清理任务间隔 |
+| `codingapi.script.draft.clean-enabled` | `true` | 是否启用草稿自动清理 |
 | `codingapi.script.metadata-registrar` | `true` | 启动时扫描并注册元数据 |
 | `codingapi.script.metadata-strict` | `false` | 字段引用了未注册的 `type` 时启动失败（默认只告警） |
 | `codingapi.script.metadata-scan-packages` | 空 | 额外扫描的声明包（声明类不是 Bean 时用） |
@@ -304,7 +341,11 @@ KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框
 4. **拦截器是全局单例**：应用自己配了 `hibernate.session_factory.interceptor` 时会被替换并打 WARN，
    需要共存请写委托组合器。
 
-5. **分层待收敛**：`springboot-script-framework` 仍保留 `ScriptKeyRefConverter`（依赖 `jakarta.persistence`，
+5. **草稿清理只看状态与时间**：判定条件是「`status='DRAFT'` 且 `update_time` 早于截止时刻」。
+   草稿一旦被业务对象引用就永久是正式脚本（KEY 不级联删除），业务对象之后被删也不会退回草稿态；
+   需要回收这类脚本只能靠业务侧自己的巡检。
+
+6. **分层待收敛**：`springboot-script-framework` 仍保留 `ScriptKeyRefConverter`（依赖 `jakarta.persistence`，
    已声明为 `optional`，不会传递给使用方），建议后续下沉到 infra。
    `springboot-script-annotation` 已经是严格零运行时依赖（只有 `lombok:provided`），
    父 pom 不再向子模块注入任何依赖，各模块按分层职责显式声明。
@@ -319,8 +360,8 @@ mvn clean test
 
 - framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效；
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
-  元数据注册与引用校验；
-- interface：接口层读写与异常映射。
+  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验；
+- interface：接口层读写、草稿与发布、异常映射。
 
 ## 十一、设计决策
 
