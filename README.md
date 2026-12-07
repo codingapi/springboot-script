@@ -23,6 +23,7 @@
 | 必须有脚本才有元数据 | `@ScriptType` 声明类独立产生元数据，一个脚本都没建也能拿到类型约束 |
 | 字段只能是 `String`（存 key） | `String`（KEY）与 `ScriptKeyRef`（CONTENT）逐字段可选 |
 | 编辑器自造临时 key，`GroovyScript#temp()` | 新建由框架生成 key，无临时态 |
+| `strategy` 包三种动态扩展，入参是 `GroovyScript` | 同名同语义重建，入参改成 `type + 声明类`（见「三、6. 动态扩展」） |
 
 ## 二、模块
 
@@ -151,6 +152,112 @@ orderRepository.save(loaded);
 // 执行
 String result = scriptGateway.invoke("order", loaded.getScript(), null, "lorne");
 ```
+
+### 6. 动态扩展（三种策略）
+
+元数据不只能靠注解扫描出来。旧框架的 `strategy` 包在 `com.codingapi.script.strategy` 下按新架构重建了，
+三种策略按执行顺序排列，写成 `@Bean` 就会自动注册（`ScriptStrategyRegistrar` 负责收集）：
+
+| 策略 | 时机 | 语义 | 命中规则 |
+|---|---|---|---|
+| `GroovyMetadataGenerateStrategy` | 扫描前 | 整体接管某个 type 的 schema，完全不扫描 | 第一个 support 且返回非 null |
+| `ScriptTypeMapping` | 扫描前 | 把声明里的类型换成另一个类再展开 | 第一个 support |
+| `GroovyTypeFixStrategy` | 扫描后 | 给已扫描的 `GroovyType` 追加字段/函数 | 所有 support（叠加） |
+
+```java
+@Configuration
+public class ScriptSchemaConfig {
+
+    /**
+     * 场景一：类型不来自 Java 类（配置中心下发的字段），直接手写 schema
+     */
+    @Bean
+    public GroovyMetadataGenerateStrategy tenantOrderSchema() {
+        return new GroovyMetadataGenerateStrategy() {
+            @Override
+            public boolean support(String type, Class<?> declaration) {
+                return "tenant-order".equals(type);
+            }
+
+            @Override
+            public GroovyMetadata generate(String type, Class<?> declaration) {
+                GroovyMetadata metadata = new GroovyMetadata("execute", "String", "租户自定义订单脚本");
+                GroovyField order = new GroovyField();
+                order.setName("order");
+                order.setDataType("TenantOrder");
+                metadata.addBind(order);
+                return metadata;
+            }
+        };
+    }
+
+    /**
+     * 场景二：声明的是接口，实际数据是实现类，编辑器要按实现类的字段提示
+     */
+    @Bean
+    public ScriptTypeMapping orderMapping() {
+        return new ScriptTypeMapping() {
+            @Override
+            public boolean support(Class<?> target) {
+                return target == OrderView.class;
+            }
+
+            @Override
+            public Class<?> mapping(Class<?> target) {
+                return OrderViewImpl.class;
+            }
+        };
+    }
+
+    /**
+     * 场景三：Map 承载的动态属性，扫描不到，补几个可读字段给编辑器
+     */
+    @Bean
+    public GroovyTypeFixStrategy dynamicFieldFix() {
+        return new GroovyTypeFixStrategy() {
+            @Override
+            public boolean support(Class<?> clazz) {
+                return clazz == OrderViewImpl.class;
+            }
+
+            @Override
+            public void fix(Class<?> clazz, GroovyType type) {
+                GroovyField field = new GroovyField();
+                field.setName("channel");
+                field.setDataType("String");
+                field.setDescription("渠道（动态属性）");
+                type.addField(field);
+            }
+        };
+    }
+}
+```
+
+两个约束要知道：
+
+- `ScriptTypeMapping` 必须**幂等**（`mapping(mapping(x)) == mapping(x)`），因为展开子类型时会再次经过映射；
+- `ScriptTypeMapping` 只影响编辑器 schema，**不改执行时的参数注入类型** ——
+  注入类型来自 `@ScriptBind` 声明的类型。
+
+不想引入 infra（例如纯 framework 环境）时，没有 Spring 也能用，直接调上下文：
+
+```java
+ScriptTypeMappingContext.getInstance().addMapping(...);
+GroovyTypeFixStrategyContext.getInstance().addFixStrategy(...);
+GroovyMetadataGenerateStrategyContext.getInstance().addGenerateStrategy(...);
+```
+
+运行期还能改已生成的元数据（不重扫）：
+
+```java
+// schema 层：追加 binds / requests / types
+GroovyMetadataContext.getInstance().extend("order", schema -> schema.addBind(field));
+
+// 执行层：改方法名、返回类型、绑定对象
+ScriptMetadataContext.getInstance().extend("order", metadata -> metadata.setMethod("executeV2"));
+```
+
+两层要一起改：只改 schema 不改执行元数据，会出现「编辑器能选到字段、执行时没注入」的裂缝。
 
 ## 四、双模字段（CONTENT / KEY）
 
@@ -393,6 +500,10 @@ KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框
 `{success, errCode, errMessage, data}` 信封，`success` 判断逻辑可直接复用）。
 请求体字段名可以先不改 —— 新接口的 `save` / `compile` 用 `@JsonAlias("script")` 兼容旧名。
 
+如果旧项目写了 `GroovyMetadataGenerateStrategy` / `GroovyTypeFixStrategy` / `ScriptTypeMapping`，
+只需改实现签名（`GroovyScript` → `type + 声明类`），然后声明成 `@Bean` 即可，
+框架会自动收集（`ScriptStrategyRegistrar`）。语义没变，不用重新设计。
+
 ## 九、已知边界
 
 1. **批量删除不触发拦截器**：`deleteAllInBatch`、`@Modifying` JPQL 批量删除不会走
@@ -435,9 +546,10 @@ mvn clean test
 
 覆盖范围：
 
-- framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效；
+- framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效、
+  三种扩展策略（整体接管 / 类型映射 / 扫描后修正）与运行期 `extend`；
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
-  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验；
+  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、策略 Bean → 静态上下文的桥接；
 - interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射。
 

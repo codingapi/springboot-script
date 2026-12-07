@@ -8,6 +8,9 @@ import com.codingapi.script.schema.GroovyField;
 import com.codingapi.script.schema.GroovyFunction;
 import com.codingapi.script.schema.GroovyMetadata;
 import com.codingapi.script.schema.GroovyType;
+import com.codingapi.script.strategy.GroovyMetadataGenerateStrategyContext;
+import com.codingapi.script.strategy.GroovyTypeFixStrategyContext;
+import com.codingapi.script.strategy.ScriptTypeMappingContext;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -26,6 +29,13 @@ import java.util.Set;
  * 与 {@link ScriptMetadataScanner} 的区别：那个是「执行需要的元数据」（方法名、返回类型），
  * 这个是「编辑需要的元数据」（绑定对象有哪些字段、主函数有哪些入参、还有哪些可调函数）。
  * 两者同源 —— 都来自 {@code @ScriptType} 声明类，不会出现两份定义漂移。
+ * <p>
+ * 三个扩展点，与旧框架的 {@code strategy} 包一一对应，按执行顺序排列：
+ * <ol>
+ *     <li>{@link GroovyMetadataGenerateStrategyContext} —— 整体接管，命中后不扫描；</li>
+ *     <li>{@link ScriptTypeMappingContext} —— 扫描前把类型换成另一个类；</li>
+ *     <li>{@link GroovyTypeFixStrategyContext} —— 扫描后追加字段/函数。</li>
+ * </ol>
  */
 public final class GroovyMetadataScanner {
 
@@ -45,27 +55,40 @@ public final class GroovyMetadataScanner {
      */
     public static GroovyMetadata scan(Class<?> declaration) {
         ScriptMetadata metadata = ScriptMetadataScanner.scan(declaration);
-        String returnType = metadata.getReturnType() == null ? null : metadata.getReturnType().getSimpleName();
+
+        // ① 整体接管：手工/外部来源的 schema 优先，命中后注解扫描不再执行
+        GroovyMetadata generated = GroovyMetadataGenerateStrategyContext.getInstance()
+                .generate(metadata.getType(), declaration);
+        if (generated != null) {
+            return generated;
+        }
+
+        String returnType = metadata.getReturnType() == null
+                ? null : target(metadata.getReturnType()).getSimpleName();
         GroovyMetadata groovyMetadata = new GroovyMetadata(metadata.getMethod(), returnType, metadata.getDescription());
 
         Set<Class<?>> visited = new LinkedHashSet<>();
         if (metadata.getBinds() != null) {
             for (Map.Entry<String, Class<?>> entry : metadata.getBinds().entrySet()) {
-                groovyMetadata.addBind(field(entry.getKey(), null, entry.getValue()));
-                expand(groovyMetadata, entry.getValue(), 0, visited);
+                Class<?> type = target(entry.getValue());
+                groovyMetadata.addBind(field(entry.getKey(), null, type));
+                expand(groovyMetadata, type, 0, visited);
             }
         }
         if (metadata.getRequests() != null) {
             for (Map.Entry<String, Class<?>> entry : metadata.getRequests().entrySet()) {
-                groovyMetadata.addRequest(field(entry.getKey(), null, entry.getValue()));
-                expand(groovyMetadata, entry.getValue(), 0, visited);
+                Class<?> type = target(entry.getValue());
+                groovyMetadata.addRequest(field(entry.getKey(), null, type));
+                expand(groovyMetadata, type, 0, visited);
             }
         }
-        expand(groovyMetadata, metadata.getReturnType(), 0, visited);
+        expand(groovyMetadata, target(metadata.getReturnType()), 0, visited);
         return groovyMetadata;
     }
 
-    private static void expand(GroovyMetadata metadata, Class<?> type, int depth, Set<Class<?>> visited) {
+    private static void expand(GroovyMetadata metadata, Class<?> rawType, int depth, Set<Class<?>> visited) {
+        // ② 类型映射：先换类再展开（mapping 要求幂等，重复调用结果不变）
+        Class<?> type = target(rawType);
         if (type == null || depth > MAX_TYPE_DEPTH || isSimple(type) || !visited.add(type)) {
             return;
         }
@@ -79,38 +102,52 @@ public final class GroovyMetadataScanner {
             if (annotation == null) {
                 continue;
             }
+            Class<?> fieldType = target(field.getType());
             GroovyField groovyField = field(annotation.name().isBlank() ? field.getName() : annotation.name(),
-                    annotation.description().isBlank() ? null : annotation.description(), field.getType());
+                    annotation.description().isBlank() ? null : annotation.description(), fieldType);
             groovyType.addField(groovyField);
-            nested.add(field.getType());
+            nested.add(fieldType);
         }
         for (Method method : type.getMethods()) {
             ScriptFunction annotation = method.getAnnotation(ScriptFunction.class);
             if (annotation == null || Modifier.isStatic(method.getModifiers())) {
                 continue;
             }
+            Class<?> returnType = target(method.getReturnType());
             GroovyFunction function = new GroovyFunction();
             function.setName(annotation.name());
             function.setDescription(annotation.description().isBlank() ? null : annotation.description());
-            function.setReturnType(method.getReturnType().getSimpleName());
+            function.setReturnType(returnType.getSimpleName());
             for (Parameter parameter : method.getParameters()) {
                 ScriptParameter parameterAnnotation = parameter.getAnnotation(ScriptParameter.class);
                 String name = parameterAnnotation != null && !parameterAnnotation.name().isBlank()
                         ? parameterAnnotation.name() : parameter.getName();
                 String description = parameterAnnotation != null && !parameterAnnotation.description().isBlank()
                         ? parameterAnnotation.description() : null;
-                function.addParameter(field(name, description, parameter.getType()));
-                nested.add(parameter.getType());
+                Class<?> parameterType = target(parameter.getType());
+                function.addParameter(field(name, description, parameterType));
+                nested.add(parameterType);
             }
-            nested.add(method.getReturnType());
+            nested.add(returnType);
             groovyType.addFunction(function);
         }
+
+        // ③ 扫描后修正：所有命中策略依次叠加（可能补出字段，所以要在判空之前）
+        GroovyTypeFixStrategyContext.getInstance().fix(type, groovyType);
+
         if (!groovyType.isEmpty()) {
             metadata.put(type.getSimpleName(), groovyType);
         }
         for (Class<?> child : nested) {
             expand(metadata, child, depth + 1, visited);
         }
+    }
+
+    /**
+     * 应用类型映射（无策略命中时原样返回）
+     */
+    private static Class<?> target(Class<?> type) {
+        return ScriptTypeMappingContext.getInstance().mapping(type);
     }
 
     private static GroovyField field(String name, String description, Class<?> type) {

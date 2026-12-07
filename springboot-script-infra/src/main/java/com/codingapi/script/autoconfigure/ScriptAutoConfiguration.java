@@ -10,6 +10,9 @@ import com.codingapi.script.repository.ScriptKeyRefRepository;
 import com.codingapi.script.repository.ScriptKeyRefRepositoryImpl;
 import com.codingapi.script.repository.ScriptMetadataRepository;
 import com.codingapi.script.repository.ScriptMetadataRepositoryImpl;
+import com.codingapi.script.strategy.GroovyMetadataGenerateStrategy;
+import com.codingapi.script.strategy.GroovyTypeFixStrategy;
+import com.codingapi.script.strategy.ScriptTypeMapping;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.cfg.SessionEventSettings;
 import org.slf4j.Logger;
@@ -108,6 +111,21 @@ public class ScriptAutoConfiguration {
                                                          ScriptMetadataRepository scriptMetadataRepository,
                                                          ScriptProperties scriptProperties) {
         return new ScriptContextRegistrar(scriptKeyRefRepository, scriptMetadataRepository, scriptProperties);
+    }
+
+    /**
+     * 收集容器里的元数据扩展策略（{@code @Bean}），桥接到 framework 的静态上下文。
+     * <p>
+     * 三种策略都是可选的：没有声明就不会注册任何东西，行为与之前完全一致。
+     * 排序遵循 {@code @Order}/{@code Ordered}，因为「第一个命中的策略生效」依赖注册顺序。
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ScriptStrategyRegistrar scriptStrategyRegistrar(
+            ObjectProvider<GroovyMetadataGenerateStrategy> generateStrategies,
+            ObjectProvider<GroovyTypeFixStrategy> fixStrategies,
+            ObjectProvider<ScriptTypeMapping> mappings) {
+        return new ScriptStrategyRegistrar(generateStrategies, fixStrategies, mappings);
     }
 
     @Bean

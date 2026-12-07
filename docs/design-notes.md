@@ -233,7 +233,49 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
 不用全局 advice。否则使用方的业务接口抛 `IllegalArgumentException` 也会被翻成
 `script.execute.error`，属于污染别人的错误语义。
 
-## 11. 还没收敛的部分
+## 11. 元数据动态扩展：保留旧 SPI，换掉入参
+
+**问题**：旧框架的 `strategy` 包提供三种动态扩展，新框架第一版只做了注解扫描，等于把这些能力丢了：
+
+| 旧 SPI | 作用 | 典型用途 |
+|---|---|---|
+| `GroovyMetadataGenerateStrategy` | 整体接管元数据构建 | 类型不来自 Java 类（配置中心、租户自定义字段） |
+| `ScriptTypeMapping` | 扫描时把 Class 换成另一个 Class | 声明接口、实现类才是真实结构；泛型擦除 |
+| `GroovyTypeFixStrategy` | 扫描后修正 `GroovyType` | Map 承载的动态属性补字段提示；只暴露白名单字段 |
+
+**决策**：接口名与语义原样保留（`com.codingapi.script.strategy`），只换入参。
+
+旧框架的入参是 `GroovyScript`（必须持有一个脚本实例），因为元数据寄生在脚本对象上；
+新框架把元数据与实例解耦后，入参变成 `type + 声明类`：
+`support(String type, Class<?> declaration)` / `generate(String type, Class<?> declaration)`。
+`GroovyTypeFixStrategy` 干脆去掉 `GroovyScript`，只留 `fix(Class<?>, GroovyType)`。
+
+这样「一个脚本都没建」时也能生成 schema —— 这恰好是旧框架做不到的。
+
+**执行顺序**（与旧框架一致）：`generate`（命中即返回）→ 逐个类型 `mapping` → 扫描 → `fix`。
+
+三个细节：
+
+- **`generate` 返回 null 视为不接管**：旧框架只判断 `support`，返回 null 会直接让 `scanner` 返回 null，
+  上层拿到空元数据。新框架允许「support 但这次不接管」，多策略链式回退更稳；
+- **`mapping` 必须幂等**：子类型展开时会再次经过映射，非幂等策略会让类型反复替换；
+- **`fix` 要放在判空之前**：`GroovyType` 本来可能一个注解字段都没有（纯动态属性），
+  如果先 `isEmpty()` 再 `fix`，补出来的字段会被丢掉。
+
+**桥接**：三个上下文是静态单例（framework 不依赖 Spring，扫描器是静态方法），
+`ScriptStrategyRegistrar` 在 `InitializingBean` 阶段把容器里的策略 Bean 收进来，
+用 `orderedStream()` 保证 `@Order` 生效 —— 「第一个命中的策略生效」这个语义依赖注册顺序。
+时机早于 `ScriptMetadataRegistrar`（`ApplicationRunner`），所以启动扫描时策略已就绪。
+
+**运行期增量**：另加了 `GroovyMetadataContext#extend` / `ScriptMetadataContext#extend`，
+作用于「已生成的实例」而不是「扫描过程」，用于运行期才拿到的信息。
+两层要一起改：只改 schema 不改执行元数据，会出现「编辑器能选到字段、执行时没注入」的裂缝。
+`extend` 不触发持久化，外部来源的数据在应用启动时重新注入。
+
+**代价**：`ScriptTypeMapping` 与 `GroovyTypeFixStrategy` 都持有静态状态，测试之间需要 `clear()`；
+多实例部署时各实例各自注册，如果策略依赖外部配置，需要业务侧保证注入一致。
+
+## 12. 还没收敛的部分
 
 | 项 | 现状 | 建议 |
 |---|---|---|

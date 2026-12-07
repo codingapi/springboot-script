@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * 脚本元数据上下文：按 {@code type} 取元数据的唯一入口。
@@ -138,6 +139,32 @@ public class ScriptMetadataContext {
     public void clear() {
         this.metadataMap.clear();
         this.missingWarned.clear();
+    }
+
+    /**
+     * 运行期调整已注册的执行元数据：改方法名、返回类型、绑定/请求对象。
+     * <p>
+     * 与 schema 层的 {@code GroovyMetadataContext#extend} 配套使用 ——
+     * 只改 schema 不改这里，会出现「编辑器能选到字段，执行时却没注入」的裂缝。
+     * <p>
+     * 不回写仓储：外部来源的调整应在启动时重新注入，避免与声明类扫描互相覆盖。
+     *
+     * @param type     元数据类型
+     * @param extender 修改动作
+     * @return 是否命中已注册的元数据；不存在返回 false
+     */
+    public boolean extend(String type, Consumer<ScriptMetadata> extender) {
+        if (type == null || type.isBlank() || extender == null) {
+            return false;
+        }
+        ScriptMetadata metadata = getByType(type);
+        if (metadata == null) {
+            return false;
+        }
+        synchronized (metadata) {
+            extender.accept(metadata);
+        }
+        return true;
     }
 
     private void warnMissing(String type) {
