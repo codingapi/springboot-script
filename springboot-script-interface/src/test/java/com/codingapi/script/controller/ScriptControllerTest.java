@@ -65,30 +65,38 @@ public class ScriptControllerTest {
 
     @Test
     public void shouldListMetadata() throws Exception {
+        // 列表用 MultiResponse：data.total + data.list
         mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].type").value("order"))
-                .andExpect(jsonPath("$[0].method").value("execute"))
-                .andExpect(jsonPath("$[0].binds[0].name").value("order"))
-                .andExpect(jsonPath("$[0].binds[0].dataType").value("BindOrder"));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.list[0].type").value("order"))
+                .andExpect(jsonPath("$.data.list[0].method").value("execute"))
+                .andExpect(jsonPath("$.data.list[0].binds[0].name").value("order"))
+                .andExpect(jsonPath("$.data.list[0].binds[0].dataType").value("BindOrder"));
     }
 
     @Test
     public void shouldGetMetadataByType() throws Exception {
         mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata/order"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.description").value("订单脚本"));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.description").value("订单脚本"));
 
+        // 未知类型不是 404，而是 200 + success=false
         mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata/unknown"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value(ScriptErrorCodes.METADATA_NULL));
     }
 
     @Test
     public void shouldReturnEditorSchema() throws Exception {
         mockMvc.perform(MockMvcRequestBuilders.get("/api/script/metadata/order/schema"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.mainMethod").value("execute"))
-                .andExpect(jsonPath("$.binds[0].name").value("order"));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.mainMethod").value("execute"))
+                .andExpect(jsonPath("$.data.binds[0].name").value("order"));
     }
 
     @Test
@@ -97,16 +105,18 @@ public class ScriptControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\":\"order\",\"content\":\"def execute() { 1 }\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content").value("def execute() { 1 }"))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.content").value("def execute() { 1 }"))
                 .andReturn().getResponse().getContentAsString();
 
-        String key = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("key").asText();
+        String key = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(body).get("data").get("key").asText();
         Assertions.assertFalse(key.isBlank());
         Assertions.assertEquals(1, repository.rows.size());
 
         mockMvc.perform(MockMvcRequestBuilders.get("/api/script/" + key))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content").value("def execute() { 1 }"));
+                .andExpect(jsonPath("$.data.content").value("def execute() { 1 }"));
     }
 
     @Test
@@ -117,31 +127,36 @@ public class ScriptControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\":\"order\",\"key\":\"k1\",\"content\":\"def execute() { 2 }\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.key").value("k1"));
+                .andExpect(jsonPath("$.data.key").value("k1"));
 
         Assertions.assertEquals(1, repository.rows.size());
         Assertions.assertEquals("def execute() { 2 }", repository.rows.get("k1"));
     }
 
     @Test
-    public void shouldReadBackUnknownKeyAs404() throws Exception {
+    public void shouldReadBackUnknownKeyAsFailureEnvelope() throws Exception {
         mockMvc.perform(MockMvcRequestBuilders.get("/api/script/none"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value(ScriptErrorCodes.SCRIPT_NULL));
     }
 
     @Test
     public void shouldValidateSyntax() throws Exception {
+        // 校验没有 data：通过就是 success=true
         mockMvc.perform(MockMvcRequestBuilders.post("/api/script/compile")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"def execute() { 1 }\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.success").value(true));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data").doesNotExist());
 
         mockMvc.perform(MockMvcRequestBuilders.post("/api/script/compile")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"def execute( {\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.success").value(false));
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value(ScriptErrorCodes.COMPILE_ERROR));
     }
 
     @Test
@@ -159,7 +174,8 @@ public class ScriptControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").value("A-1"));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data").value("A-1"));
     }
 
     @Test
@@ -167,8 +183,9 @@ public class ScriptControllerTest {
         mockMvc.perform(MockMvcRequestBuilders.post("/api/script/execute")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\":\"unknown\",\"content\":\"1\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").exists());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errMessage").isNotEmpty());
     }
 
     @Test
@@ -177,20 +194,21 @@ public class ScriptControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\":\"order\",\"content\":\"def execute() { 1 }\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.key").isNotEmpty())
+                .andExpect(jsonPath("$.data.key").isNotEmpty())
                 .andReturn().getResponse().getContentAsString();
 
-        String key = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("key").asText();
+        String key = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(body).get("data").get("key").asText();
         Assertions.assertTrue(this.repository.drafts.contains(key), "草稿状态应被记录");
 
         mockMvc.perform(MockMvcRequestBuilders.post("/api/script/" + key + "/publish"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.key").value(key))
-                .andExpect(jsonPath("$.promoted").value(true));
+                .andExpect(jsonPath("$.data.key").value(key))
+                .andExpect(jsonPath("$.data.promoted").value(true));
 
         mockMvc.perform(MockMvcRequestBuilders.post("/api/script/" + key + "/publish"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.promoted").value(false));
+                .andExpect(jsonPath("$.data.promoted").value(false));
     }
 
     @Test
@@ -200,17 +218,20 @@ public class ScriptControllerTest {
                         .content("{\"type\":\"order\",\"content\":\"def execute() { 2 }\"}"))
                 .andReturn().getResponse().getContentAsString();
 
-        String key = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("key").asText();
+        String key = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(body).get("data").get("key").asText();
 
         mockMvc.perform(MockMvcRequestBuilders.get("/api/script/" + key))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content").value("def execute() { 2 }"));
+                .andExpect(jsonPath("$.data.content").value("def execute() { 2 }"));
     }
 
     @Test
-    public void should404WhenPublishingUnknownKey() throws Exception {
+    public void shouldReturnFailureWhenPublishingUnknownKey() throws Exception {
         mockMvc.perform(MockMvcRequestBuilders.post("/api/script/none/publish"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value(ScriptErrorCodes.SCRIPT_NULL));
     }
 
     @Test
@@ -268,9 +289,29 @@ public class ScriptControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\":\"order\",\"key\":\"k9\",\"script\":\"def execute() { 9 }\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.key").value("k9"));
+                .andExpect(jsonPath("$.data.key").value("k9"));
 
         Assertions.assertEquals("def execute() { 9 }", this.repository.rows.get("k9"));
+    }
+
+    /**
+     * 新旧接口必须共用同一套响应信封：字段名一致、错误码一致、状态码都是 200
+     */
+    @Test
+    public void shouldUseSameEnvelopeOnNewAndLegacyApis() throws Exception {
+        // 旧接口失败
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/groovy-script/getScript").param("key", "none"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value(ScriptErrorCodes.SCRIPT_NULL))
+                .andExpect(jsonPath("$.errMessage").isNotEmpty());
+
+        // 新接口同一个语义，同样的字段名与错误码
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/script/none"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value(ScriptErrorCodes.SCRIPT_NULL))
+                .andExpect(jsonPath("$.errMessage").isNotEmpty());
     }
 
     /**

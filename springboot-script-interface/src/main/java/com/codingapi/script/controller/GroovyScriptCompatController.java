@@ -55,7 +55,7 @@ public class GroovyScriptCompatController {
             this.scriptExecutor.compile(request.getScript(), request.isCache());
             return Response.buildSuccess();
         } catch (RuntimeException e) {
-            return Response.buildFailure("script.compile.error", "脚本编译异常:" + e.getMessage());
+            return Response.buildFailure(ScriptErrorCodes.COMPILE_ERROR, "脚本编译异常:" + e.getMessage());
         }
     }
 
@@ -69,7 +69,7 @@ public class GroovyScriptCompatController {
     public Response getScript(@RequestParam(name = "key") String key) {
         ScriptKeyRef ref = ScriptKeyRefContext.getInstance().load(key);
         if (ref == null) {
-            return Response.buildFailure("script.null", "脚本对象不存在");
+            return Response.buildFailure(ScriptErrorCodes.SCRIPT_NULL, "脚本对象不存在");
         }
         return SingleResponse.of(ref.content());
     }
@@ -88,11 +88,11 @@ public class GroovyScriptCompatController {
     public Response getMetadata(@RequestParam(name = "key") String key) {
         ScriptKeyRefContext context = ScriptKeyRefContext.getInstance();
         if (context.load(key) == null) {
-            return Response.buildFailure("script.null", "脚本对象不存在");
+            return Response.buildFailure(ScriptErrorCodes.SCRIPT_NULL, "脚本对象不存在");
         }
         String type = context.metaTypeOf(key);
         if (type == null || type.isBlank()) {
-            return Response.buildFailure("script.metadata.null",
+            return Response.buildFailure(ScriptErrorCodes.METADATA_NULL,
                     "脚本未声明元数据类型(type)，请在字段上补充 @GroovyScript(type)");
         }
         GroovyMetadata schema = GroovyMetadataContext.getInstance().getByType(type);
@@ -100,7 +100,7 @@ public class GroovyScriptCompatController {
             schema = fallbackMetadata(type);
         }
         if (schema == null) {
-            return Response.buildFailure("script.metadata.null", "脚本元数据不存在: " + type);
+            return Response.buildFailure(ScriptErrorCodes.METADATA_NULL, "脚本元数据不存在: " + type);
         }
         return SingleResponse.of(schema);
     }
@@ -118,17 +118,17 @@ public class GroovyScriptCompatController {
     public Response save(@RequestBody LegacyScriptSaveRequest request) {
         String key = request.getKey();
         if (key == null || key.isBlank()) {
-            return Response.buildFailure("script.key.null", "脚本key不能为空");
+            return Response.buildFailure(ScriptErrorCodes.KEY_NULL, "脚本key不能为空");
         }
         try {
             this.scriptExecutor.compile(request.getScript(), true);
         } catch (RuntimeException e) {
-            return Response.buildFailure("script.compile.error", "脚本编译异常:" + e.getMessage());
+            return Response.buildFailure(ScriptErrorCodes.COMPILE_ERROR, "脚本编译异常:" + e.getMessage());
         }
         boolean updated = ScriptKeyRefContext.getInstance()
                 .update(null, ScriptKeyRef.of(key, request.getScript()));
         if (!updated) {
-            return Response.buildFailure("script.null", "脚本对象不存在");
+            return Response.buildFailure(ScriptErrorCodes.SCRIPT_NULL, "脚本对象不存在");
         }
         return Response.buildSuccess();
     }

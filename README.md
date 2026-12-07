@@ -279,25 +279,60 @@ orderRepository.save(order);
 
 ## 六、REST 接口
 
+### 响应规范（新旧接口一致）
+
+所有接口都用 `com.codingapi.springboot.framework.dto.response` 的信封，**不新造响应结构**，
+也不把每个接口都硬套成同一种：
+
+| 形态 | 用于 | JSON |
+|---|---|---|
+| `Response` | 没有返回体的操作（编译校验、保存） | `{"success":true,"errCode":null,"errMessage":null}` |
+| `SingleResponse<T>` | 返回单个对象（脚本正文、元数据、执行结果） | `{"success":true,...,"data":{...}}` |
+| `MultiResponse<T>` | 列表 / 分页（元数据类型列表） | `{"success":true,...,"data":{"total":1,"list":[...]}}` |
+| `MapResponse` | 返回一组平铺字段（框架内部暂未使用，留给使用方扩展） | `{"success":true,...,"data":{"k":"v"}}` |
+
+选型规则就一句话：**有单值用 `SingleResponse`，有列表用 `MultiResponse`，什么都没有就用 `Response`**。
+`Response` 的 `data` 不是可有可无的装饰，硬塞一个空对象会让前端多一层判空。
+
+三条硬约束：
+
+1. **失败也是 HTTP 200**：错误信息在 `success=false` + `errCode` + `errMessage` 里，
+   不使用 4xx/5xx —— 旧框架就是这么返回的，旧前端靠 `success` 判断，改成 4xx 会被当成网络错误；
+2. **错误码稳定**：`errCode` 供前端分支判断，`errMessage` 给人看，两者不混用；
+3. **异常处理器只作用于脚本自己的控制器**（`@RestControllerAdvice(assignableTypes = ...)`），
+   不用全局 advice 吞掉使用方业务接口的异常。
+
+错误码（`ScriptErrorCodes`，新旧接口共用）：
+
+| errCode | 场景 |
+|---|---|
+| `script.null` | 脚本不存在（旧框架原码，不要改名） |
+| `script.key.null` | key 为空 |
+| `script.compile.error` | 语法错误 |
+| `script.metadata.null` | 元数据缺失（字段没声明 `type`，或声明类没被扫描到） |
+| `script.execute.error` | 执行失败（正文为空、方法不存在、参数类型不符） |
+| `script.request.error` | 请求体解析失败、缺必填参数 |
+
 ### 新接口（`/api/script`）
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/script/metadata` | 全部脚本类型（列表页） |
-| GET | `/api/script/metadata/{type}` | 单个类型的元数据 |
-| GET | `/api/script/metadata/{type}/schema` | 编辑器 schema（绑定字段、可调函数、参数说明） |
-| GET | `/api/script/{key}` | 读脚本正文 |
-| POST | `/api/script` | 保存：不带 `key` 新建（框架生成），带 `key` 覆盖正文 |
-| POST | `/api/script/draft` | 保存草稿：同上，但落库状态为 `DRAFT` |
-| POST | `/api/script/{key}/publish` | 立即发布草稿（业务对象保存时会自动晋升，这个接口用于先发布后建对象） |
-| POST | `/api/script/compile` | 语法校验（不落库） |
-| POST | `/api/script/execute` | 试运行（`binds` 按元数据声明的类型反序列化） |
+| 方法 | 路径 | 说明 | 响应 |
+|---|---|---|---|
+| GET | `/api/script/metadata` | 全部脚本类型（列表页） | `MultiResponse<ScriptMetadataVO>` |
+| GET | `/api/script/metadata/{type}` | 单个类型的元数据 | `SingleResponse<ScriptMetadataVO>` |
+| GET | `/api/script/metadata/{type}/schema` | 编辑器 schema（绑定字段、可调函数、参数说明） | `SingleResponse<GroovyMetadata>` |
+| GET | `/api/script/{key}` | 读脚本正文 | `SingleResponse<ScriptVO>` |
+| POST | `/api/script` | 保存：不带 `key` 新建（框架生成），带 `key` 覆盖正文 | `SingleResponse<ScriptVO>` |
+| POST | `/api/script/draft` | 保存草稿：同上，但落库状态为 `DRAFT` | `SingleResponse<ScriptVO>` |
+| POST | `/api/script/{key}/publish` | 立即发布草稿（业务对象保存时会自动晋升，这个接口用于先发布后建对象） | `SingleResponse<ScriptPublishVO>` |
+| POST | `/api/script/compile` | 语法校验（不落库） | `Response` |
+| POST | `/api/script/execute` | 试运行（`binds` 按元数据声明的类型反序列化） | `SingleResponse<Object>` |
 
 请求体字段额外接受旧名 `script`（`@JsonAlias`），迁移期前端可以先改地址、后改字段名。
 
 ### 旧接口兼容（`/api/groovy-script`，默认开启）
 
-旧客户端的 URL、请求字段、响应结构全部保持原样：
+旧客户端的 URL、请求字段、响应结构全部保持原样 —— 连响应类型都是同几个类，
+所以新旧接口的错误处理逻辑在前端可以共用：
 
 | 旧接口 | 请求 | 返回 | 实现 |
 |---|---|---|---|
@@ -308,8 +343,7 @@ orderRepository.save(order);
 
 三条兼容约定：
 
-1. **响应信封不变**：`{success, errCode, errMessage, data}`，错误也是 **HTTP 200**
-   —— 旧框架的 `HandlerExceptionResolver` 就是这么返回的，前端靠 `success` 判断，不能改成 4xx；
+1. **响应信封不变**：`{success, errCode, errMessage, data}`，错误也是 **HTTP 200**；
 2. **字段名不变**：正文叫 `script`，`key` 是 query 参数；
 3. **`/save` 不创建脚本**：key 为空返回 `script.key.null`，key 不存在返回 `script.null`（与旧行为一致）。
 
@@ -355,6 +389,10 @@ orderRepository.save(order);
 
 KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框架只当引用。
 
+第 8 步前端要改的只有两件事：**URL**，和**从 `data` 里取值**（新接口同样是
+`{success, errCode, errMessage, data}` 信封，`success` 判断逻辑可直接复用）。
+请求体字段名可以先不改 —— 新接口的 `save` / `compile` 用 `@JsonAlias("script")` 兼容旧名。
+
 ## 九、已知边界
 
 1. **批量删除不触发拦截器**：`deleteAllInBatch`、`@Modifying` JPQL 批量删除不会走
@@ -384,6 +422,11 @@ KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框
    `springboot-script-annotation` 已经是严格零运行时依赖（只有 `lombok:provided`），
    父 pom 不再向子模块注入任何依赖，各模块按分层职责显式声明。
 
+7. **错误一律 HTTP 200**：这是为了兼容旧前端（它只读 `success`），代价是
+   `curl`、网关重试、APM 的错误率统计这些按状态码判断的地方看不到脚本接口的失败。
+   如果新项目希望走标准状态码，可以在自己的 `@ControllerAdvice` 里读 `Response.success`
+   重新映射，框架不强制。
+
 ## 十、测试
 
 ```bash
@@ -395,7 +438,8 @@ mvn clean test
 - framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效；
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
   草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验；
-- interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名）、异常映射。
+- interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
+  响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射。
 
 ## 十一、设计决策
 

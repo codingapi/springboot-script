@@ -199,6 +199,40 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
 
 **代价**：接口层多一个 `@Deprecated` 控制器和一个只在迁移期用到的 `getMetaType` 查询。
 
+### 10.1 响应信封按语义选，而不是全部套 `Response`
+
+**问题**：既然要兼容旧规范，最省事的做法是让所有接口都返回 `Response`，
+列表塞进 `MapResponse.add("list", ...)`、单值塞进 `MapResponse.add("data", ...)`。
+但那样前端要按「这个接口当初是怎么塞的」逐个解析，信封等于失效。
+
+**决策**：严格用旧框架已有的四个类，按返回体形态选：
+
+| 返回体 | 类 | 理由 |
+|---|---|---|
+| 无 | `Response` | 编译校验通过/不通过，靠 `success` 就够了。塞一个空 `data` 反而让前端多一层判空 |
+| 单对象 | `SingleResponse<T>` | `data` 直接是对象，前端 `res.data.key` |
+| 列表 | `MultiResponse<T>` | `data` 固定为 `{total, list}`，分页与不分页同构，前端一套渲染逻辑 |
+| 一组平铺字段 | `MapResponse` | 字段数不固定的场景（框架自身没用，留给使用方扩展） |
+
+判据是「前端拿到 `data` 之后要不要先猜它的形状」。要猜，就说明信封用错了。
+
+**由此带来的两处改动**：
+
+- 编译校验原本返回 `{success, message}` 的自定义 VO，现在失败走
+  `Response.buildFailure("script.compile.error", ...)`、成功走 `Response.buildSuccess()`，
+  VO 直接删掉 —— 信封里已经有 `success`/`errMessage`，再套一层就是重复建模；
+- 404 全部改成 `HTTP 200 + success=false + errCode=script.null`。这不是忽略 REST 语义，
+  而是这套接口的生命周期里「脚本不存在」是**业务可预期结果**（编辑器打开一个已被删的 key），
+  前端需要拿到 `errCode` 做分支，而不是吞掉响应体只看状态码。
+
+**错误码收敛**：旧框架只用字符串字面量（`script.null`、`script.compile.error`…），
+散落在各个 catch 里。新增 `ScriptErrorCodes` 集中定义，新旧接口共用同一份，
+避免「同一语义两个码」导致前端要维护两套分支。旧码一个都没改名。
+
+**异常处理的边界**：`@RestControllerAdvice(assignableTypes = 三个脚本控制器)`，
+不用全局 advice。否则使用方的业务接口抛 `IllegalArgumentException` 也会被翻成
+`script.execute.error`，属于污染别人的错误语义。
+
 ## 11. 还没收敛的部分
 
 | 项 | 现状 | 建议 |
