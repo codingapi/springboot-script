@@ -21,7 +21,12 @@
     box-sizing: border-box;
 }
 
-html, body {
+/*
+   #root 也要撑满：三栏布局靠 .layout 的 flex:1 + min-height:0 做内部滚动，
+   中间多一层没有高度的 div，.app 的 height:100% 就会退化成 auto（整页塌到内容高度）。
+   index.html 里这层是 React 的挂载点，不是可选结构。
+*/
+html, body, #root {
     height: 100%;
     margin: 0;
 }
@@ -447,7 +452,7 @@ code {
     white-space: pre;
 }
 
-#code {
+.code-editor {
     flex: 1 1 auto;
     min-width: 0;
     border: 0;
@@ -463,7 +468,7 @@ code {
     caret-color: #93c5fd;
 }
 
-#code::placeholder {
+.code-editor::placeholder {
     color: #475569;
 }
 
@@ -747,4 +752,16 @@ code {
     .meta-panel {
         overflow: visible;
     }
+}
+
+/* ---------- React 版补充 ---------- */
+
+/* 元数据区里的说明文字贴着内容，不要再吃 .hint 的通用内边距 */
+.meta-body > .hint,
+.meta-section .hint {
+    padding: 0;
+}
+
+.meta-desc {
+    padding: 6px 0 0;
 }

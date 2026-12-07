@@ -25,7 +25,8 @@ mvn -o -pl examples/modern-example spring-boot:run
 
 ## 一套界面，两种接口
 
-界面源码在 `script-console/`，构建时被拷进两个应用的 `static/console`，只有一份。
+界面是 **React 19 + TypeScript + Vite** 的单页应用，源码在 `script-console/`。
+构建产物 `script-console/dist` 会被拷进两个应用的 `static/console`，只有一份。
 
 顶部可以切接口，切换后**当前脚本不清空**——两个接口读的是同一批脚本数据，这正是兼容层存在的意义：
 
@@ -40,7 +41,35 @@ mvn -o -pl examples/modern-example spring-boot:run
 
 界面按这些能力置灰按钮，`title` 里写清楚为什么不可用——**能力边界要被看见**，而不是假装都能用。
 
-`script-console/api.js` 是唯一的适配层（两个对象），`app.js` 不认识具体的 URL。
+### 前端结构
+
+```
+script-console/src/
+├── api/
+│   ├── types.ts      后端契约（信封 / 元数据 / 视图对象）
+│   ├── client.ts     拆信封、错误类型、HTTP
+│   ├── scripts.ts    modern / legacy 两个适配器 + features 能力声明
+│   └── demo.ts       示例自己的业务接口（/demo/orders）
+├── hooks/useScriptConsole.ts   状态机：选中、加载、保存、切模式
+├── lib/script.ts     骨架生成、binds 占位、表单值转型
+└── components/       TopBar / OrderPanel / TypePanel / EditorPanel / MetadataPanel / RunPanel / NewOrderDialog
+```
+
+组件不认识 `/api/script` 与 `/api/groovy-script` 的差别，只看 `ScriptApi.features`：
+旧接口没有草稿/发布/试运行，按钮就置灰。**能力差异只有适配层知道**，界面不写 if (mode === 'legacy')。
+
+### 前端开发
+
+```bash
+cd examples/script-console
+npm install
+npm run dev                                   # 默认代理到 8081（legacy-example）
+VITE_API_TARGET=http://localhost:8082 npm run dev   # 指向 modern-example
+npm run build                                 # tsc --noEmit + vite build
+```
+
+`dist/` **要入库**：`mvn -o` 离线打包时直接拷它，CI 的 `Frontend (React)` job 会比对
+「重新构建后 dist 是否有 diff」，改了 `.tsx` 忘了提交产物会直接失败。
 
 ## 代码导览
 
