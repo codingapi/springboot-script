@@ -23,17 +23,17 @@
 | 旧 | 新 |
 |---|---|
 | `GroovyScript` 一个对象承担三件事 | `ScriptMetadata`（类型约束，按 `type` 索引）+ `ScriptKeyRef`（正文，按 `key` 索引） |
-| 必须有脚本才有元数据 | `@ScriptType` 声明类独立产生元数据，一个脚本都没建也能拿到类型约束 |
+| 必须有脚本才有元数据 | `ScriptMetadata` 独立定义，一个脚本都没建也能拿到类型约束 |
 | 字段只能是 `String`（存 key） | `String`（KEY）与 `ScriptKeyRef`（CONTENT）逐字段可选 |
 | 编辑器自造临时 key，`GroovyScript#temp()` | 新建由框架生成 key，无临时态 |
-| `strategy` 包三种动态扩展，入参是 `GroovyScript` | 同名同语义重建，入参改成 `type + 声明类`（见「三、6. 动态扩展」） |
+| `strategy` 包三种动态扩展，入参是 `GroovyScript` | 不再提供扫描期扩展点，元数据统一由 `ScriptMetadataProvider` 显式定义 |
 
 ## 二、模块
 
 | 模块 | 职责 | 说明 |
 |---|---|---|
 | `springboot-script-annotation` | 注解与编辑器 schema 模型 | 业务代码基本只需要用到这里的注解 |
-| `springboot-script-framework` | 值对象、扫描器、上下文、执行器、缓存 | 不依赖 Spring Boot 自动装配，纯能力 |
+| `springboot-script-framework` | 值对象、schema 生成器、上下文、执行器、缓存 | 不依赖 Spring Boot 自动装配，纯能力 |
 | `springboot-script-infra` | JPA 实体、JDBC 仓储、Hibernate 拦截器、元数据注册器 | 持久化与生命周期挂载，不参与装配 |
 | `springboot-script-interface` | REST 接口（元数据、正文读写、校验、试运行） | 仅 Web 应用生效，可关闭 |
 | `springboot-script-starter` | **全部自动装配**：`@AutoConfiguration`、`@ConfigurationProperties`、`AutoConfiguration.imports` | 业务引入这一个即可 |
@@ -95,41 +95,66 @@ create table t_script_key (
     status      varchar(16)
 );
 
-create table t_script_metadata (
-    type        varchar(128) not null primary key,
-    description varchar(512),
-    method      varchar(128),
-    return_type varchar(255),
-    binds       varchar(1024),
-    requests    varchar(1024),
-    tag         varchar(128),
-    remark      varchar(512)
-);
 ```
 
 `meta_type` 刻意可为空：字段没有声明 `@GroovyScript(type)` 时框架只存正文，不猜类型。
 `status` 同样可空：`null` 与 `READY` 都表示正式脚本（老库加列不需要洗数据），只有 `DRAFT` 是草稿。
 
-> 手工建表时注意顺序：`ScriptMetadataRegistrar` 在启动末尾会读 `t_script_metadata` 做元数据校验，
-> 表不存在会直接启动失败。用 Flyway/Liquibase 时把两个建表脚本放在框架初始化之前。
+> 只有 `t_script_key` 一张表。脚本元数据**不落库** —— 它由 `ScriptMetadataProvider` 在代码里定义，
+> 启动时收集进内存上下文，没有表结构需要维护。
 
-### 3. 声明脚本类型（元数据）
+### 3. 定义脚本元数据（ScriptMetadataProvider）
+
+元数据描述「一个脚本类型怎么被调用」：方法名、返回类型、绑定对象、请求参数。
+它由业务方**显式定义** —— 框架不再扫描声明类，也不再提供扫描期扩展点，
+所有类型定义聚合在一处，哪些类型注册了、绑定了什么对象一眼能看全。
 
 ```java
 @Component
-@ScriptType(type = "order", method = "execute", returnType = String.class, description = "订单脚本")
-public class OrderScriptDeclaration {
+public class OrderScriptMetadataProvider implements ScriptMetadataProvider {
 
-    @ScriptBind            // 脚本里可直接访问的变量
-    private Order order;
-
-    @ScriptRequest("operator")   // 主函数参数，顺序即声明顺序
-    private String operator;
+    @Override
+    public List<ScriptMetadata> provide() {
+        return List.of(ScriptMetadata.builder("order")
+                .method("execute")
+                .returnType(String.class)
+                .description("订单脚本")
+                .binds(Map.of("order", Order.class))          // 脚本里可直接访问的变量
+                .requests(Map.of("operator", String.class))   // 主函数参数，名称即形参名
+                .build());
+    }
 }
 ```
 
-启动时框架会扫描它，登记并幂等落库到 `t_script_metadata`，同时生成编辑器 schema。
-`@ScriptType` 类不必是 Bean，也可以在配置里用 `metadata-scan-packages` 指定扫描包。
+启动时由 `ScriptMetadataRegistrar` 收集（`ApplicationRunner`），登记进 `ScriptMetadataContext`（**纯内存，不落库**），
+同时用 `GroovyMetadataScanner` 生成编辑器 schema。同一个 `type` 被两个 provider 定义会直接启动失败。
+
+**为什么不落库**：元数据由代码显式定义，代码即唯一事实来源。落库换不来内存收益（真正占内存的 schema 本就不落库），
+却会引入「删除不同步」—— 类型从 provider 里删掉后，库里的残留行会让 `getByType` 回源出过期元数据、
+让启动期引用校验被绕过。多一份副本就多一处漂移。
+
+**schema 怎么来**：`binds` / `requests` / `returnType` 里的 `Class` 会被反射展开，字段与函数仍由注解标注：
+
+| 注解 | 作用 |
+|---|---|
+| `@ScriptField` | 字段进入 schema，可指定 `name` 与 `description`；未标注的字段不暴露 |
+| `@ScriptFunction` | 方法进入 schema，可指定名称与描述 |
+| `@ScriptParameter` | 函数的形参名称与描述 |
+
+展开规则：深度上限 3 层、环形引用按类型去重；JDK 类型（含 `Map` / `List` / `Set` 等容器）不展开内部结构 ——
+容器只表达「形状确定、key 运行时定」，不假装知道 key 列表。
+
+运行期还能改已生成的元数据（不重扫、不落库）：
+
+```java
+// schema 层：追加 binds / requests / types
+GroovyMetadataContext.getInstance().extend("order", schema -> schema.addBind(field));
+
+// 执行层：改方法名、返回类型、绑定对象
+ScriptMetadataContext.getInstance().extend("order", metadata -> metadata.setMethod("executeV2"));
+```
+
+两层要一起改：只改 schema 不改执行元数据，会出现「编辑器能选到字段、执行时没注入」的裂缝。
 
 ### 4. 业务对象与实体
 
@@ -192,112 +217,6 @@ orderRepository.save(loaded);
 // 执行
 String result = scriptGateway.invoke("order", loaded.getScript(), null, "lorne");
 ```
-
-### 6. 动态扩展（三种策略）
-
-元数据不只能靠注解扫描出来。旧框架的 `strategy` 包在 `com.codingapi.script.strategy` 下按新架构重建了，
-三种策略按执行顺序排列，写成 `@Bean` 就会自动注册（`ScriptStrategyRegistrar` 负责收集）：
-
-| 策略 | 时机 | 语义 | 命中规则 |
-|---|---|---|---|
-| `GroovyMetadataGenerateStrategy` | 扫描前 | 整体接管某个 type 的 schema，完全不扫描 | 第一个 support 且返回非 null |
-| `ScriptTypeMapping` | 扫描前 | 把声明里的类型换成另一个类再展开 | 第一个 support |
-| `GroovyTypeFixStrategy` | 扫描后 | 给已扫描的 `GroovyType` 追加字段/函数 | 所有 support（叠加） |
-
-```java
-@Configuration
-public class ScriptSchemaConfig {
-
-    /**
-     * 场景一：类型不来自 Java 类（配置中心下发的字段），直接手写 schema
-     */
-    @Bean
-    public GroovyMetadataGenerateStrategy tenantOrderSchema() {
-        return new GroovyMetadataGenerateStrategy() {
-            @Override
-            public boolean support(String type, Class<?> declaration) {
-                return "tenant-order".equals(type);
-            }
-
-            @Override
-            public GroovyMetadata generate(String type, Class<?> declaration) {
-                GroovyMetadata metadata = new GroovyMetadata("execute", "String", "租户自定义订单脚本");
-                GroovyField order = new GroovyField();
-                order.setName("order");
-                order.setDataType("TenantOrder");
-                metadata.addBind(order);
-                return metadata;
-            }
-        };
-    }
-
-    /**
-     * 场景二：声明的是接口，实际数据是实现类，编辑器要按实现类的字段提示
-     */
-    @Bean
-    public ScriptTypeMapping orderMapping() {
-        return new ScriptTypeMapping() {
-            @Override
-            public boolean support(Class<?> target) {
-                return target == OrderView.class;
-            }
-
-            @Override
-            public Class<?> mapping(Class<?> target) {
-                return OrderViewImpl.class;
-            }
-        };
-    }
-
-    /**
-     * 场景三：Map 承载的动态属性，扫描不到，补几个可读字段给编辑器
-     */
-    @Bean
-    public GroovyTypeFixStrategy dynamicFieldFix() {
-        return new GroovyTypeFixStrategy() {
-            @Override
-            public boolean support(Class<?> clazz) {
-                return clazz == OrderViewImpl.class;
-            }
-
-            @Override
-            public void fix(Class<?> clazz, GroovyType type) {
-                GroovyField field = new GroovyField();
-                field.setName("channel");
-                field.setDataType("String");
-                field.setDescription("渠道（动态属性）");
-                type.addField(field);
-            }
-        };
-    }
-}
-```
-
-两个约束要知道：
-
-- `ScriptTypeMapping` 必须**幂等**（`mapping(mapping(x)) == mapping(x)`），因为展开子类型时会再次经过映射；
-- `ScriptTypeMapping` 只影响编辑器 schema，**不改执行时的参数注入类型** ——
-  注入类型来自 `@ScriptBind` 声明的类型。
-
-不想引入 infra（例如纯 framework 环境）时，没有 Spring 也能用，直接调上下文：
-
-```java
-ScriptTypeMappingContext.getInstance().addMapping(...);
-GroovyTypeFixStrategyContext.getInstance().addFixStrategy(...);
-GroovyMetadataGenerateStrategyContext.getInstance().addGenerateStrategy(...);
-```
-
-运行期还能改已生成的元数据（不重扫）：
-
-```java
-// schema 层：追加 binds / requests / types
-GroovyMetadataContext.getInstance().extend("order", schema -> schema.addBind(field));
-
-// 执行层：改方法名、返回类型、绑定对象
-ScriptMetadataContext.getInstance().extend("order", metadata -> metadata.setMethod("executeV2"));
-```
-
-两层要一起改：只改 schema 不改执行元数据，会出现「编辑器能选到字段、执行时没注入」的裂缝。
 
 ## 四、双模字段（CONTENT / KEY）
 
@@ -456,7 +375,7 @@ orderRepository.save(order);
 | `script.null` | 脚本不存在（旧框架原码，不要改名） |
 | `script.key.null` | key 为空 |
 | `script.compile.error` | 语法错误 |
-| `script.metadata.null` | 元数据缺失（字段没声明 `type`，或声明类没被扫描到） |
+| `script.metadata.null` | 元数据缺失（字段没声明 `type`，或该 type 没有被 `ScriptMetadataProvider` 定义） |
 | `script.execute.error` | 执行失败（正文为空、方法不存在、参数类型不符） |
 | `script.request.error` | 请求体解析失败、缺必填参数 |
 
@@ -485,7 +404,7 @@ orderRepository.save(order);
 |---|---|---|---|
 | `POST /api/groovy-script/compile` | `{script, cache}` | `Response` | `ScriptExecutor#compile(script, cache)` |
 | `GET /api/groovy-script/getScript?key=` | query `key` | `SingleResponse<String>` | `ScriptKeyRefContext#load` |
-| `GET /api/groovy-script/getMetadata?key=` | query `key` | `SingleResponse<GroovyMetadata>` | 由 key 反查 `meta_type` → 声明类元数据 |
+| `GET /api/groovy-script/getMetadata?key=` | query `key` | `SingleResponse<GroovyMetadata>` | 由 key 反查 `meta_type` → 该 type 的元数据 |
 | `POST /api/groovy-script/save` | `{key, script}` | `Response` | 只改已存在脚本的正文，保存前编译校验 |
 
 三条兼容约定：
@@ -515,9 +434,8 @@ orderRepository.save(order);
 | `codingapi.script.draft.ttl` | `24h` | 草稿存活时长，超时未被人引用则删除；`0`/负数表示不清理 |
 | `codingapi.script.draft.clean-interval` | `10m` | 草稿清理任务间隔 |
 | `codingapi.script.draft.clean-enabled` | `true` | 是否启用草稿自动清理 |
-| `codingapi.script.metadata-registrar` | `true` | 启动时扫描并注册元数据 |
+| `codingapi.script.metadata-registrar` | `true` | 启动时收集 provider 并注册元数据 |
 | `codingapi.script.metadata-strict` | `false` | 字段引用了未注册的 `type` 时启动失败（默认只告警） |
-| `codingapi.script.metadata-scan-packages` | 空 | 额外扫描的声明包（声明类不是 Bean 时用） |
 | `codingapi.script.web.enable` | `true` | 是否装配 REST 接口层 |
 | `codingapi.script.web.legacy-api` | `true` | 是否装配旧接口兼容层 `/api/groovy-script/*` |
 
@@ -529,7 +447,7 @@ orderRepository.save(order);
 | 2 | 包名 `com.codingapi.springboot.script` → `com.codingapi.script` |
 | 3 | **接口层不用改**：`/api/groovy-script/*` 由兼容层继续提供，前端零改动 |
 | 4 | 旧的 `@GroovyScript String` 字段**先保持不动**（KEY 模式，行为一致），只补 `type` 属性 |
-| 5 | 把旧 `GroovyScript` 里携带的 method/returnType 搬到 `@ScriptType` 声明类 |
+| 5 | 把旧 `GroovyScript` 里携带的 method/returnType 搬到 `ScriptMetadataProvider` |
 | 6 | 需要的字段逐个改成 `ScriptKeyRef` + `@Convert`，不需要改表 |
 | 7 | 执行入口从 `new GroovyScript(key).run(...)` 换成 `scriptGateway.invokeKey/invokeField(...)` |
 | 8 | 前端择机从 `/api/groovy-script/*` 迁到 `/api/script/*`，改完再关 `legacy-api` |
@@ -540,14 +458,14 @@ KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框
 `{success, errCode, errMessage, data}` 信封，`success` 判断逻辑可直接复用）。
 请求体字段名可以先不改 —— 新接口的 `save` / `compile` 用 `@JsonAlias("script")` 兼容旧名。
 
-如果旧项目写了 `GroovyMetadataGenerateStrategy` / `GroovyTypeFixStrategy` / `ScriptTypeMapping`，
-只需改实现签名（`GroovyScript` → `type + 声明类`），然后声明成 `@Bean` 即可，
-框架会自动收集（`ScriptStrategyRegistrar`）。语义没变，不用重新设计。
+旧项目的 `GroovyMetadataGenerateStrategy` / `GroovyTypeFixStrategy` / `ScriptTypeMapping` 已移除：
+框架不再扫描声明类，也就没有「扫描过程」可供扩展。这三种能力统一收敛到 `ScriptMetadataProvider` ——
+直接在 `provide()` 里按 type 给出完整的 `ScriptMetadata`，schema 由框架反射展开。
 
 ### 8.1 只升级、继续用 KEY（最小改动路径）
 
 如果这次只换框架、业务字段仍然是 `String` 存 key，那么**字段类型不用改、表结构不用改、数据不用洗**，
-必做的只有三件事：**补 `type`、把元数据搬到声明类、换执行与写入入口**（对应下面步骤 2～5）。
+必做的只有三件事：**补 `type`、把元数据搬到 provider、换执行与写入入口**（对应下面步骤 2～5）。
 下面连同准备步骤按顺序列，每项都给了前后对照。
 
 #### 第 1 件：换坐标与包名
@@ -592,7 +510,7 @@ private String script;
 #### 第 3 件：元数据从库里搬到代码里
 
 这是**唯一有工作量的地方**。旧框架把 method/returnType/binds/requests 存在 `GroovyScript` 行里，
-新框架按 `type` 从声明类生成（表 `t_script_metadata` 只是落库副本，启动时会被代码覆盖）。
+新框架按 `type` 从 `ScriptMetadataProvider` 生成，只存在内存里，不落库。
 
 ```java
 // 旧：元数据跟着脚本行走
@@ -602,27 +520,28 @@ new GroovyScript(key).script(content)
         .requests(Map.of("operator", String.class))
         .save();
 
-// 新：元数据写在声明类上，一个 type 一份，与脚本实例无关
-@ScriptType(type = "order", method = "execute", returnType = String.class, description = "订单脚本")
-public class OrderScriptDeclaration {
-    @ScriptBind private Order order;              // 执行环境，Groovy 里按名字直接访问
-    @ScriptRequest("operator") private String operator;   // 主函数参数，顺序即声明顺序
-}
+// 新：元数据写在 provider 里，一个 type 一份，与脚本实例无关
+ScriptMetadata.builder("order")
+        .method("execute")
+        .returnType(String.class)
+        .description("订单脚本")
+        .binds(Map.of("order", Order.class))            // 执行环境，Groovy 里按名字直接访问
+        .requests(Map.of("operator", String.class))     // 主函数参数，名称即形参名
+        .build();
 ```
 
 搬迁时的三个对应关系：
 
 | 旧 `GroovyScript` 字段 | 新位置 |
 |---|---|
-| `method` / `returnType` / `description` | `@ScriptType` 的属性 |
-| `binds`（`Map<String, Class>`） | 声明类的 `@ScriptBind` 字段，字段名即绑定名 |
-| `requests`（`Map<String, Class>`） | 声明类的 `@ScriptRequest` 字段，**字段顺序即参数顺序** |
+| `method` / `returnType` / `description` | `ScriptMetadata.builder(...)` 的同名方法 |
+| `binds`（`Map<String, Class>`） | `.binds(Map.of(名称, 类型))`，名称即脚本里的变量名 |
+| `requests`（`Map<String, Class>`） | `.requests(Map.of(名称, 类型))`，名称即主函数形参名 |
 | `typeOne` / `typeTwo` | 新模型没有分类维度，需要分类筛选就自己加列或另建扩展表 |
-| `tag` / `remark` | `t_script_metadata` 有列，但它由代码生成，手工改会被下次启动覆盖 |
+| `tag` / `remark` | `ScriptMetadata.builder(...)` 的同名方法，只在内存里，不落库 |
 
-不想搬代码也可以：用 `GroovyMetadataGenerateStrategy` 从旧表读元数据动态生成
-（`support(type, declaration)` 里查库，`generate` 里拼 `ScriptMetadata`），
-适合「元数据必须由运营配置、不能发版」的场景。代价是启动扫描要先于策略就绪，且失去编译期校验。
+元数据也可以从旧表读：`provide()` 里查库再拼 `ScriptMetadata`，
+适合「元数据必须由运营配置、不能发版」的场景。代价是失去编译期校验，type 拼错只在运行期暴露。
 
 #### 第 4 件：换执行入口
 
@@ -682,7 +601,7 @@ update t_script_key s
  where s.id in (select script_key from t_order where script_key is not null);
 ```
 
-旧表里的 method/returnType/binds/requests 迁完即可丢弃 —— 它们已经变成代码里的声明类。
+旧表里的 method/returnType/binds/requests 迁完即可丢弃 —— 它们已经变成代码里的 `ScriptMetadata`。
 建议保留旧表只读一个版本周期，别急着 drop。
 
 **路线 B（不动老表）：自己实现 `ScriptKeyRefRepository`**
@@ -712,7 +631,7 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
 | `.temp()` 临时脚本 | `saveDraft` + TTL 清理 | 语义接近，key 规则不同（草稿即最终 key） |
 | `.compile()` 预编译 | `ScriptExecutor.compile(content)` | 一致，缓存按正文 SHA256 |
 | `run(TransactionMode)` | `ScriptExecutor.invoke(..., mode, ...)` | 一致，但 `ScriptGateway` 未暴露 |
-| 元数据存在脚本行 | 声明类 + `t_script_metadata` | **不一致，必须搬** |
+| 元数据存在脚本行 | `ScriptMetadataProvider`（纯内存，不落库） | **不一致，必须搬** |
 
 #### 上线前自检
 
@@ -786,14 +705,16 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 
 覆盖范围：
 
-- framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效、
-  三种扩展策略（整体接管 / 类型映射 / 扫描后修正）与运行期 `extend`；
+- framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、缓存失效、
+  运行期 `extend`、`GroovyMetadataScanner.scan(ScriptMetadata)` 的注解字段展开
+  （只收标注字段 / 嵌套展开 / 容器只给形状 / 环形去重 / JDK 类型不展开）；
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
-  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、策略 Bean → 静态上下文的桥接
+  草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、
+  provider 收集（多类型 / 空返回 / 空 type / type 重复 / 重复执行幂等）
   （集成测试在 starter，因为它要验证的是「引入 starter 后自动装配是否成立」）；
 - starter：`AutoConfigurationPackages` 注册（框架实体包/仓储包被追加、业务包不被覆盖）、
-  策略桥接、Web 装配（四个接口 Bean 是否就位、`legacy-api` / `web.enable` 两个开关、
-  业务方声明同名 Bean 时以业务方的为准）；
+  元数据注册（三个类型并存 / 重复注册幂等 / 未声明 type 取不到）、Web 装配（四个接口 Bean 是否就位、
+  `legacy-api` / `web.enable` 两个开关、业务方声明同名 Bean 时以业务方的为准）；
 - interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射；
 - examples：同时是**示例的验收**与**API 的契约测试**（legacy 3 例 / modern 4 例）——
