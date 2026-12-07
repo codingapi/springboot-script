@@ -310,33 +310,19 @@ imports 移到 starter 后 infra 的测试类路径上根本没有它，而 infr
 **代价**：单独引 infra（不用 starter）的人需要自己 `@Import(ScriptAutoConfiguration.class)`、
 自建 `ScriptProperties` 或直接 `new` 各组件；单独引 interface 同理。这是刻意的——不提供隐式生效。
 
-**补记：接口层改用包扫描注册**。第一版是逐个 `@Bean` 声明三个控制器加一个异常处理，
-加一个接口就要回来改一次装配类；而 `@ConditionalOnMissingBean` 让「业务方声明同名 Bean」
-能静默替换控制器 —— 控制器是框架自己的端点，这个替换语义没有实际价值。现在改成：
+**被否掉的方案：接口层用 `@ComponentScan` 注册**。曾改成
+`@ComponentScan(basePackageClasses = ScriptController.class)` 一行收掉四个 Bean，
+理由是新控制器不用回来改装配类。实现后撤回，三个问题：
 
-```java
-@AutoConfiguration(after = ScriptAutoConfiguration.class)
-@ConditionalOnWebApplication(type = SERVLET)
-@ConditionalOnClass(name = "org.springframework.web.servlet.DispatcherServlet")
-@ConditionalOnBean(ScriptExecutor.class)
-@ConditionalOnProperty(prefix = "codingapi.script.web", name = "enable", havingValue = "true", matchIfMissing = true)
-@ComponentScan(basePackageClasses = ScriptController.class)
-public class ScriptWebAutoConfiguration {
-}
-```
-
-几个细节：
-
-| 细节 | 说明 |
+| 问题 | 说明 |
 |---|---|
-| `basePackageClasses` 而不是字符串 | 接口层挪包时扫描范围跟着走；顺带扫 `pojo` 子包（无组件注解，不产生 Bean） |
-| 类级条件仍留在装配层 | 非 Web、没有 `ScriptExecutor`、`web.enable=false` 时整段不生效，扫描根本不会发生 |
-| `legacy-api` 开关挪到控制器类上 | 包扫描没法按属性摘掉单个组件，只能给 `GroovyScriptCompatController` 自己加 `@ConditionalOnProperty`；`@Conditional` 对扫描到的组件同样生效 |
-| 构造器注入靠单构造器 | 控制器都是 `@AllArgsConstructor`，Spring 4.3+ 单构造器隐式注入，不需要 `@Autowired` |
+| 整包接管 | 装配边界从「四个 Bean」变成「这个包里的所有东西」。接口层将来多一个拦截器、切面、内部协作类，都会被顺带拉进容器 —— 而这类东西往往需要自己的条件与顺序 |
+| 丢 `@ConditionalOnMissingBean` | 包扫描与它不能叠加，控制器不再「业务方声明同名 Bean 即可替换」。这条恰恰是显式声明才有的能力，用例 `businessBean_shouldTakePrecedence` 现在守着它 |
+| 开关外溢 | `legacy-api` 没法落在 `@Bean` 方法上，只能把 `@ConditionalOnProperty` 塞进 interface 模块的控制器类上，能力模块因此开始携带装配语义 |
 
-**代价**：控制器不再可被业务方 Bean 覆盖（`@ComponentScan` 与 `@ConditionalOnMissingBean` 不叠加），
-要换就关掉 web 装配自己写。用例（`ScriptWebAutoConfigurationTest`）守着「扫到了」这件事 ——
-扫描失效的症状是接口 404 而不是启动报错，这类错误最难在测试里被发现。
+结论：控制器数量稳定，逐个声明的那几行就是最直观的装配清单，代价（新增控制器要加一行）
+小于上面三条。用例（`ScriptWebAutoConfigurationTest`）守着这层装配 ——
+漏了 Bean 的症状是接口 404 而不是启动报错，最难在测试里被发现。
 
 ## 13. 框架包注册：别把 「配扫描路径」 留给业务方
 

@@ -49,11 +49,12 @@
 JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成「业务包 + 框架包」的并集，
 业务方不需要写 `@EntityScan` / `@EnableJpaRepositories` 指定框架路径。
 
-**接口层也是扫出来的**：`ScriptWebAutoConfiguration` 用
-`@ComponentScan(basePackageClasses = ScriptController.class)` 收进
-`com.codingapi.script.controller` 下的控制器与异常处理，新增接口不用回来改装配类。
-逐个 `@Bean` 声明的写法已去掉 —— 代价是 `@ConditionalOnMissingBean` 与包扫描不能共存，
-控制器不再「业务方声明同名 Bean 即可替换」，要替换就关掉 web 装配（`codingapi.script.web.enable=false`）自己写。
+**接口层逐个声明 Bean，不扫包**：`ScriptWebAutoConfiguration` 里四个 `@Bean`
+（三个控制器 + 异常处理）是这份装配清单，`@ConditionalOnMissingBean` 让业务方声明同名 Bean
+即可替换。不用 `@ComponentScan` 的理由：整包接管会把接口层将来出现的非控制器组件
+（拦截器、切面、内部协作类）一起拉进容器，装配边界从「四个 Bean」退化成「这个包里的所有东西」；
+而且包扫描与 `@ConditionalOnMissingBean` 不能叠加，`legacy-api` 这类开关也只能挪进 interface 模块。
+代价是新增控制器要回来加一行 —— 控制器数量稳定，接受。
 
 ## 三、快速开始
 
@@ -487,11 +488,9 @@ orderRepository.save(order);
 - `/save` 保留「保存即编译校验」，新接口把校验拆到 `/api/script/compile`；
 - 草稿状态对旧接口透明：旧 `/save` 不会把草稿发布出去（状态保持不变）。
 
-关闭兼容层：`codingapi.script.web.legacy-api=false`。这个开关在被 `@Deprecated` 标注的
-`GroovyScriptCompatController` 类上（`@ConditionalOnProperty`），关掉时 Bean 不会被包扫描注册。
+关闭兼容层：`codingapi.script.web.legacy-api=false`。
 
-关闭接口层：`codingapi.script.web.enable=false`。接口层只在 Web 应用且执行器就绪时装配，
-控制器由 `@ComponentScan` 收进容器（见「二、模块」）。
+关闭接口层：`codingapi.script.web.enable=false`。接口层只在 Web 应用且执行器就绪时装配。
 
 ## 七、配置项
 
@@ -765,7 +764,8 @@ mvn clean test
   草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验、策略 Bean → 静态上下文的桥接
   （集成测试在 starter，因为它要验证的是「引入 starter 后自动装配是否成立」）；
 - starter：`AutoConfigurationPackages` 注册（框架实体包/仓储包被追加、业务包不被覆盖）、
-  策略桥接、Web 装配（控制器是否被包扫描到、`legacy-api` / `web.enable` 两个开关）；
+  策略桥接、Web 装配（四个接口 Bean 是否就位、`legacy-api` / `web.enable` 两个开关、
+  业务方声明同名 Bean 时以业务方的为准）；
 - interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名 / 新旧信封一致性）、
   响应信封选型（`Response` / `SingleResponse` / `MultiResponse`）、异常映射。
 
