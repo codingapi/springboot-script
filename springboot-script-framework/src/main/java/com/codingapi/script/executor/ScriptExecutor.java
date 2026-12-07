@@ -128,7 +128,17 @@ public class ScriptExecutor implements ScriptGateway {
      * @param content 脚本正文
      */
     public void compile(String content) {
-        engineContext.compile(requireContent(content, null));
+        compile(content, false);
+    }
+
+    /**
+     * 预编译
+     *
+     * @param content 脚本正文
+     * @param cache   true 时把编译结果放进按正文 SHA256 索引的缓存（预热场景）
+     */
+    public void compile(String content, boolean cache) {
+        engineContext.compile(requireContent(content, null), cache);
     }
 
     private String requireContent(String content, String metaType) {

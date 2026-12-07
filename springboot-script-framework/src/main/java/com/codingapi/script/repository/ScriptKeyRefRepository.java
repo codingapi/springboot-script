@@ -55,6 +55,26 @@ public interface ScriptKeyRefRepository {
     int deleteDraftsBefore(long time);
 
     /**
+     * 只覆盖正文：key 不存在时什么也不做，<b>保持原状态</b>（草稿仍是草稿，正式仍是正式）。
+     * <p>
+     * 用于兼容旧接口 {@code POST /api/groovy-script/save} 的语义
+     * —— 旧接口不负责创建脚本，只负责改已存在脚本的正文。
+     *
+     * @param metaType     元信息类型，可为 null
+     * @param scriptKeyRef 脚本引用（key 必须非空）
+     * @return true 表示命中了已有行
+     */
+    boolean updateContent(String metaType, ScriptKeyRef scriptKeyRef);
+
+    /**
+     * 查询脚本行声明的元数据类型
+     *
+     * @param key 脚本 key
+     * @return 元数据类型，脚本不存在或未声明时返回 null
+     */
+    String getMetaType(String key);
+
+    /**
      * 按 key 获取脚本
      *
      * @param key 脚本 key

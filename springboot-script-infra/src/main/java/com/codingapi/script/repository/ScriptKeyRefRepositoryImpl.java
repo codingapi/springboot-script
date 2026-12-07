@@ -27,9 +27,9 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
             "insert into t_script_key (id, meta_type, content, update_time, status) values (?, ?, ?, ?, ?)";
 
     /**
-     * 草稿编辑：只覆盖正文，保留原状态（正式脚本不会因为再次保存而退化为草稿）
+     * 只覆盖正文，保留原状态（正式脚本不会因为再次保存而退化为草稿）
      */
-    private static final String DRAFT_UPDATE =
+    private static final String UPDATE_CONTENT =
             "update t_script_key set content = ?, meta_type = coalesce(?, meta_type), update_time = ? where id = ?";
 
     /**
@@ -42,6 +42,8 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
             "delete from t_script_key where status = ? and update_time < ?";
 
     private static final String SELECT_BY_KEY = "select id, content from t_script_key where id = ?";
+
+    private static final String SELECT_META_TYPE = "select meta_type from t_script_key where id = ?";
 
     private static final String DELETE_BY_KEY = "delete from t_script_key where id = ?";
 
@@ -58,19 +60,30 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
 
     @Override
     public void saveDraft(String metaType, ScriptKeyRef scriptKeyRef) {
-        String key = scriptKeyRef.key();
-        String content = scriptKeyRef.content() == null ? "" : scriptKeyRef.content();
-        long now = System.currentTimeMillis();
-        int updated = jdbcTemplate.update(DRAFT_UPDATE, content, metaType, now, key);
-        if (updated > 0) {
+        if (updateContent(metaType, scriptKeyRef)) {
             return;
         }
+        String key = scriptKeyRef.key();
+        String content = scriptKeyRef.content() == null ? "" : scriptKeyRef.content();
         try {
-            jdbcTemplate.update(INSERT, key, metaType, content, now, ScriptStatus.DRAFT);
+            jdbcTemplate.update(INSERT, key, metaType, content, System.currentTimeMillis(), ScriptStatus.DRAFT);
         } catch (DuplicateKeyException e) {
             // 并发下另一条链路已经插入，回退为覆盖
-            jdbcTemplate.update(DRAFT_UPDATE, content, metaType, now, key);
+            updateContent(metaType, scriptKeyRef);
         }
+    }
+
+    @Override
+    public boolean updateContent(String metaType, ScriptKeyRef scriptKeyRef) {
+        String content = scriptKeyRef.content() == null ? "" : scriptKeyRef.content();
+        return jdbcTemplate.update(UPDATE_CONTENT, content, metaType, System.currentTimeMillis(),
+                scriptKeyRef.key()) > 0;
+    }
+
+    @Override
+    public String getMetaType(String key) {
+        List<String> rows = jdbcTemplate.queryForList(SELECT_META_TYPE, String.class, key);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     @Override

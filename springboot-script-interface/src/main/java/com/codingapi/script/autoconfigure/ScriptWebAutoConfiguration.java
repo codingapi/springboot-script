@@ -1,5 +1,6 @@
 package com.codingapi.script.autoconfigure;
 
+import com.codingapi.script.controller.GroovyScriptCompatController;
 import com.codingapi.script.controller.ScriptController;
 import com.codingapi.script.controller.ScriptExceptionHandler;
 import com.codingapi.script.controller.ScriptMetadataController;
@@ -36,6 +37,19 @@ public class ScriptWebAutoConfiguration {
     @ConditionalOnMissingBean
     public ScriptController scriptController(ScriptExecutor scriptExecutor, ObjectMapper objectMapper) {
         return new ScriptController(scriptExecutor, objectMapper);
+    }
+
+    /**
+     * 旧框架接口兼容层（{@code /api/groovy-script/*}），默认开启。
+     * <p>
+     * 迁移完成后可以关掉：{@code codingapi.script.web.legacy-api=false}。
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "codingapi.script.web", name = "legacy-api",
+            havingValue = "true", matchIfMissing = true)
+    public GroovyScriptCompatController groovyScriptCompatController(ScriptExecutor scriptExecutor) {
+        return new GroovyScriptCompatController(scriptExecutor);
     }
 
     @Bean

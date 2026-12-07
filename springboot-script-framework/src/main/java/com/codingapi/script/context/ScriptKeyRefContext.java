@@ -211,6 +211,43 @@ public class ScriptKeyRefContext {
     }
 
     /**
+     * 只覆盖已存在脚本的正文，不改状态、不改 key。
+     * <p>
+     * 给「脚本已经存在，只想改内容」的调用方用（旧框架 {@code save()} 的语义就是这一条：
+     * 不负责创建，只负责改）。key 不存在时返回 false，调用方自己决定是报错还是转成新建。
+     *
+     * @param metaType 元信息类型，可为 null
+     * @param ref      脚本引用
+     * @return true 表示命中了已有脚本
+     */
+    public boolean update(String metaType, ScriptKeyRef ref) {
+        if (ref == null || ref.key() == null || ref.key().isBlank()) {
+            return false;
+        }
+        boolean updated = repository().updateContent(metaType, ref);
+        if (updated) {
+            evictAndBroadcast(ref.key());
+        }
+        return updated;
+    }
+
+    /**
+     * 查询某脚本行声明的元数据类型。
+     * <p>
+     * 只在兼容旧接口时用得到（旧接口以 key 为主键，元数据却挂在 type 上）；
+     * 新接口按 type 取元数据，不需要这一步反查。
+     *
+     * @param key 脚本 key
+     * @return 元数据类型，不存在或未声明时返回 null
+     */
+    public String metaTypeOf(String key) {
+        if (key == null || key.isBlank()) {
+            return null;
+        }
+        return repository().getMetaType(key);
+    }
+
+    /**
      * 把草稿晋升为正式脚本（只改状态，不改 key、不改正文）
      *
      * @param key 脚本 key

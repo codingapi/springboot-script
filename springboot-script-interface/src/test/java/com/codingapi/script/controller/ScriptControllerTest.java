@@ -56,6 +56,7 @@ public class ScriptControllerTest {
 
         this.mockMvc = MockMvcBuilders.standaloneSetup(
                         new ScriptMetadataController(),
+                        new GroovyScriptCompatController(new com.codingapi.script.executor.ScriptExecutor()),
                         new ScriptController(new com.codingapi.script.executor.ScriptExecutor(),
                                 new com.fasterxml.jackson.databind.ObjectMapper()))
                 .setControllerAdvice(new ScriptExceptionHandler())
@@ -212,6 +213,66 @@ public class ScriptControllerTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    public void shouldKeepLegacyApiWorking() throws Exception {
+        ScriptKeyRefContext.getInstance().save("order",
+                com.codingapi.script.domain.ScriptKeyRef.of("k1", "def execute() { 1 }"));
+
+        // 旧读接口：query 参数 key，data 直接是正文
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/groovy-script/getScript").param("key", "k1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data").value("def execute() { 1 }"));
+
+        // 旧元数据接口：结构仍是 mainMethod / returnType / ...
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/groovy-script/getMetadata").param("key", "k1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.mainMethod").value("execute"));
+
+        // 旧保存接口：字段名是 script
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/groovy-script/save")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"key\":\"k1\",\"script\":\"def execute() { 2 }\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+        Assertions.assertEquals("def execute() { 2 }", this.repository.rows.get("k1"));
+
+        // 旧编译接口：字段名是 script + cache
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/groovy-script/compile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"script\":\"def execute() { 1 }\",\"cache\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @Test
+    public void shouldReturnLegacyFailureEnvelopeForUnknownKey() throws Exception {
+        // 旧框架的错误也是 HTTP 200 + success=false，前端靠 success 判断
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/groovy-script/getScript").param("key", "none"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value("script.null"));
+
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/groovy-script/save")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"key\":\"none\",\"script\":\"def execute() { 1 }\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errCode").value("script.null"));
+    }
+
+    @Test
+    public void shouldAcceptLegacyScriptFieldOnNewEndpoints() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/script")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"order\",\"key\":\"k9\",\"script\":\"def execute() { 9 }\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.key").value("k9"));
+
+        Assertions.assertEquals("def execute() { 9 }", this.repository.rows.get("k9"));
+    }
+
     /**
      * 内存仓储：接口层不需要真库
      */
@@ -224,9 +285,14 @@ public class ScriptControllerTest {
          */
         private final java.util.Set<String> drafts = new java.util.LinkedHashSet<>();
 
+        private final Map<String, String> metaTypes = new LinkedHashMap<>();
+
         @Override
         public void save(String metaType, com.codingapi.script.domain.ScriptKeyRef ref) {
             this.rows.put(ref.key(), ref.content());
+            if (metaType != null) {
+                this.metaTypes.put(ref.key(), metaType);
+            }
             this.drafts.remove(ref.key());
         }
 
@@ -234,10 +300,30 @@ public class ScriptControllerTest {
         public void saveDraft(String metaType, com.codingapi.script.domain.ScriptKeyRef ref) {
             boolean existed = this.rows.containsKey(ref.key());
             this.rows.put(ref.key(), ref.content());
+            if (metaType != null) {
+                this.metaTypes.put(ref.key(), metaType);
+            }
             // 已存在的正式脚本不会因为再次保存而退化为草稿
             if (!existed) {
                 this.drafts.add(ref.key());
             }
+        }
+
+        @Override
+        public boolean updateContent(String metaType, com.codingapi.script.domain.ScriptKeyRef ref) {
+            if (!this.rows.containsKey(ref.key())) {
+                return false;
+            }
+            this.rows.put(ref.key(), ref.content());
+            if (metaType != null) {
+                this.metaTypes.put(ref.key(), metaType);
+            }
+            return true;
+        }
+
+        @Override
+        public String getMetaType(String key) {
+            return this.metaTypes.get(key);
         }
 
         @Override

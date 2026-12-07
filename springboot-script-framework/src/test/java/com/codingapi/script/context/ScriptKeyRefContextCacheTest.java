@@ -126,6 +126,20 @@ public class ScriptKeyRefContextCacheTest {
         }
 
         @Override
+        public boolean updateContent(String metaType, ScriptKeyRef ref) {
+            if (!this.rows.containsKey(ref.key())) {
+                return false;
+            }
+            this.rows.put(ref.key(), ref.content());
+            return true;
+        }
+
+        @Override
+        public String getMetaType(String key) {
+            return null;
+        }
+
+        @Override
         public boolean markReady(String key) {
             return false;
         }

@@ -279,6 +279,8 @@ orderRepository.save(order);
 
 ## 六、REST 接口
 
+### 新接口（`/api/script`）
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/script/metadata` | 全部脚本类型（列表页） |
@@ -290,6 +292,35 @@ orderRepository.save(order);
 | POST | `/api/script/{key}/publish` | 立即发布草稿（业务对象保存时会自动晋升，这个接口用于先发布后建对象） |
 | POST | `/api/script/compile` | 语法校验（不落库） |
 | POST | `/api/script/execute` | 试运行（`binds` 按元数据声明的类型反序列化） |
+
+请求体字段额外接受旧名 `script`（`@JsonAlias`），迁移期前端可以先改地址、后改字段名。
+
+### 旧接口兼容（`/api/groovy-script`，默认开启）
+
+旧客户端的 URL、请求字段、响应结构全部保持原样：
+
+| 旧接口 | 请求 | 返回 | 实现 |
+|---|---|---|---|
+| `POST /api/groovy-script/compile` | `{script, cache}` | `Response` | `ScriptExecutor#compile(script, cache)` |
+| `GET /api/groovy-script/getScript?key=` | query `key` | `SingleResponse<String>` | `ScriptKeyRefContext#load` |
+| `GET /api/groovy-script/getMetadata?key=` | query `key` | `SingleResponse<GroovyMetadata>` | 由 key 反查 `meta_type` → 声明类元数据 |
+| `POST /api/groovy-script/save` | `{key, script}` | `Response` | 只改已存在脚本的正文，保存前编译校验 |
+
+三条兼容约定：
+
+1. **响应信封不变**：`{success, errCode, errMessage, data}`，错误也是 **HTTP 200**
+   —— 旧框架的 `HandlerExceptionResolver` 就是这么返回的，前端靠 `success` 判断，不能改成 4xx；
+2. **字段名不变**：正文叫 `script`，`key` 是 query 参数；
+3. **`/save` 不创建脚本**：key 为空返回 `script.key.null`，key 不存在返回 `script.null`（与旧行为一致）。
+
+迁移时才需要知道的三处差异：
+
+- 元数据不再挂在脚本对象上：`getMetadata` 需要该脚本行有 `meta_type`（字段声明了 `@GroovyScript(type)`），
+  否则返回 `script.metadata.null` 并提示补 `type`；
+- `/save` 保留「保存即编译校验」，新接口把校验拆到 `/api/script/compile`；
+- 草稿状态对旧接口透明：旧 `/save` 不会把草稿发布出去（状态保持不变）。
+
+关闭兼容层：`codingapi.script.web.legacy-api=false`。
 
 关闭接口层：`codingapi.script.web.enable=false`。接口层只在 Web 应用且执行器就绪时装配。
 
@@ -307,6 +338,7 @@ orderRepository.save(order);
 | `codingapi.script.metadata-strict` | `false` | 字段引用了未注册的 `type` 时启动失败（默认只告警） |
 | `codingapi.script.metadata-scan-packages` | 空 | 额外扫描的声明包（声明类不是 Bean 时用） |
 | `codingapi.script.web.enable` | `true` | 是否装配 REST 接口层 |
+| `codingapi.script.web.legacy-api` | `true` | 是否装配旧接口兼容层 `/api/groovy-script/*` |
 
 ## 八、从 `springboot-starter-script` 迁移
 
@@ -314,10 +346,12 @@ orderRepository.save(order);
 |---|---|
 | 1 | 替换依赖坐标（`com.codingapi.springboot:springboot-starter-script` → `com.codingapi.script:springboot-script-starter`） |
 | 2 | 包名 `com.codingapi.springboot.script` → `com.codingapi.script` |
-| 3 | 旧的 `@GroovyScript String` 字段**先保持不动**（KEY 模式，行为一致），只补 `type` 属性 |
-| 4 | 把旧 `GroovyScript` 里携带的 method/returnType 搬到 `@ScriptType` 声明类 |
-| 5 | 需要的字段逐个改成 `ScriptKeyRef` + `@Convert`，不需要改表 |
-| 6 | 执行入口从 `GroovyScript.execute(...)` 换成 `scriptGateway.invoke/invokeKey/invokeField(...)` |
+| 3 | **接口层不用改**：`/api/groovy-script/*` 由兼容层继续提供，前端零改动 |
+| 4 | 旧的 `@GroovyScript String` 字段**先保持不动**（KEY 模式，行为一致），只补 `type` 属性 |
+| 5 | 把旧 `GroovyScript` 里携带的 method/returnType 搬到 `@ScriptType` 声明类 |
+| 6 | 需要的字段逐个改成 `ScriptKeyRef` + `@Convert`，不需要改表 |
+| 7 | 执行入口从 `GroovyScript.execute(...)` 换成 `scriptGateway.invoke/invokeKey/invokeField(...)` |
+| 8 | 前端择机从 `/api/groovy-script/*` 迁到 `/api/script/*`，改完再关 `legacy-api` |
 
 KEY 模式下旧数据完全不用动：列里是 key，字段是 `String`，框架只当引用。
 
@@ -361,7 +395,7 @@ mvn clean test
 - framework：双模字段识别、模式冲突 fail-fast、对象图扫描（父类/子对象/集合/环形）、元数据扫描、缓存失效；
 - infra：CONTENT 新建/更新/删除、KEY 不建脚本/不级联/按 key 执行/严格校验、双模混用、
   草稿创建/编辑/引用晋升/过期清理、元数据注册与引用校验；
-- interface：接口层读写、草稿与发布、异常映射。
+- interface：接口层读写、草稿与发布、旧接口兼容层（信封结构 / 失败码 / 字段别名）、异常映射。
 
 ## 十一、设计决策
 

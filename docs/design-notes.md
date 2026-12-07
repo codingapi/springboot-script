@@ -175,7 +175,31 @@ CONTENT 的语义才是「脚本从属于聚合」，所以只有它级联。
 **代价**：KEY 模式每次 flush 多一条通常匹配 0 行的 `update`；草稿被引用后永久是正式脚本，
 业务对象之后被删除也不会退回草稿态（KEY 不做引用计数，需要业务侧巡检）。
 
-## 10. 还没收敛的部分
+## 10. 接口层：先兼容、再扩展，不重造规范
+
+**问题**：新设计需要按 `type` 取元数据、需要草稿、需要按字段值执行，旧接口只有
+`/api/groovy-script/{compile,getScript,getMetadata,save}` 且元数据寄生在脚本对象上。
+如果只提供新接口，所有旧前端都要同时改 URL、改请求字段、改响应解析 —— 迁移成本被压在一次性上线里。
+
+**决策**：`/api/groovy-script/*` 原样保留（兼容层），`/api/script/*` 作为新接口并存，
+两边共用同一套存储、缓存与执行器。
+
+三条兼容细节值得记下来：
+
+- **响应信封不变**：`{success, errCode, errMessage, data}`，错误也返回 **HTTP 200**。
+  旧框架的 `ServletExceptionHandler` 用 `ModelAndView(MappingJackson2JsonView)` 把异常渲染成 JSON，
+  不改 status，前端靠 `success` 判断。所以兼容层不能用 `ResponseStatusException`；
+- **`/save` 语义不变**：只改已存在脚本的正文、保存前编译校验。为此仓储多了一个
+  `updateContent`（命中才改，不命中返回 false），而不是复用 upsert；
+- **`getMetadata` 要反查**：旧结构是脚本自带 method/returnType，新结构在 `@ScriptType` 声明类上，
+  所以先取 `t_script_key.meta_type` 再查元数据；返回结构仍是旧的 `GroovyMetadata`。
+
+**收益**：前端可以「先换依赖、再换地址、最后换字段」，每一步都能独立验证。
+新接口的请求体同时用 `@JsonAlias("script")` 接受旧字段名，改地址不改字段也能跑。
+
+**代价**：接口层多一个 `@Deprecated` 控制器和一个只在迁移期用到的 `getMetaType` 查询。
+
+## 11. 还没收敛的部分
 
 | 项 | 现状 | 建议 |
 |---|---|---|

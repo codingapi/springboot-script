@@ -1,5 +1,6 @@
 package com.codingapi.script.controller.pojo;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import lombok.Data;
 
 /**
@@ -20,6 +21,9 @@ public class ScriptSaveRequest {
 
     /**
      * 脚本正文
+     * <p>
+     * 兼容旧字段名 {@code script}（旧接口 {@code POST /api/groovy-script/save} 的请求体）。
      */
+    @JsonAlias("script")
     private String content;
 }
