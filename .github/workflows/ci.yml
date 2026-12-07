@@ -65,7 +65,9 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: springboot-script-starter/target/site/jacoco-aggregate/jacoco.xml
+          # 只传聚合报告：里面已经包含各模块（含 infra 被 starter 用例覆盖的部分），
+          # 再传各模块自己的 xml 会把同一批文件重复统计一遍
+          directory: springboot-script-starter/target/site/jacoco-aggregate
           flags: unittests
           fail_ci_if_error: true
           verbose: true
