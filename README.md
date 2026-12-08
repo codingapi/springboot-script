@@ -8,27 +8,24 @@
 逐字段声明、可在同一聚合里混用，数据库列始终存 key，模式之间互换不改表、不洗数据；
 存量代码用 `KEY` 即可零改动接入。
 
-对应议题：[codingapi/springboot-script#1](https://github.com/codingapi/springboot-script/issues/1)，
-设计来源：[codingapi/springboot-framework#236](https://github.com/codingapi/springboot-framework/issues/236)。
+## 一、设计模型
 
-## 一、和旧框架的关系
+脚本能力由三个对象协作：
 
-`springboot-framework@17.3.x` 的 `springboot-starter-script` 把 metadata、key、正文都塞进
-`GroovyScript` 一个对象，由此带来三个绕不开的问题：
+| 模型 | 标识 | 职责 |
+|---|---|---|
+| `ScriptMetadata` | `type` | 描述脚本怎么被调用：方法名、返回类型、`binds`、`requests`、描述与标记 |
+| `ScriptKeyRef` | `key` | 脚本值对象：不可变正文 + 持久化时回填的 key |
+| `t_script_key` | 脚本 key | 脚本行：`meta_type`、`content`、`update_time`、`status` |
 
-1. 定义 `GroovyScript` 时必须先给一段初始脚本 —— 只是为了「有个地方放类型约束」；
-2. 业务表只能存 key，于是业务对象创建前必须先造脚本，脚本造了业务对象没建就变成垃圾数据；
-3. `GroovyScript` 是大对象，改正文却连带重写元数据。
+三条数据不变量：
 
-本工程是**重写**，不是兼容升级（坐标、包名、注解、执行入口都变了）。核心变化：
+1. 业务表的脚本列**始终存 key**，与字段模式无关；
+2. 脚本正文只存在 `t_script_key`，业务字段按模式持有 key、正文或二者；
+3. 脚本元数据只存在内存，不落库。
 
-| 旧 | 新 |
-|---|---|
-| `GroovyScript` 一个对象承担三件事 | `ScriptMetadata`（类型约束，按 `type` 索引）+ `ScriptKeyRef`（正文，按 `key` 索引） |
-| 必须有脚本才有元数据 | `ScriptMetadata` 独立定义，一个脚本都没建也能拿到类型约束 |
-| 字段只能是 `String`（存 key） | `String`（KEY / CONTENT）与 `ScriptKeyRef`（REF）逐字段可选 |
-| 编辑器自造临时 key，`GroovyScript#temp()` | 新建由框架生成 key，无临时态 |
-| `strategy` 包三种动态扩展，入参是 `GroovyScript` | 不再提供扫描期扩展点，元数据统一由 `ScriptMetadataProvider` 显式定义 |
+因此没有脚本行也能拿到完整类型约束，业务对象也不需要为了拿到方法名而先创建脚本。
+既有接口 `/api/groovy-script/*` 由兼容层继续提供（见第六节），新功能统一走 `/api/script/*`。
 
 ## 二、模块
 
@@ -283,7 +280,7 @@ public class LegacyOrder {
 | 不想多一次查询，或者想完全掌控写入时机 | `REF` |
 | 只持有 key，脚本可能被多个聚合共享 | `KEY` |
 
-CONTENT 模式的实现细节（`docs/design-notes.md` 第 16 节）：
+CONTENT 模式的实现细节见 [docs/design.md](docs/design.md)：
 读方向靠 `ScriptContentConverter` 把 key 换成正文；写方向由拦截器改写 Hibernate 的 state 数组
 （INSERT/UPDATE 用的就是这个数组），历史 key 通过映射元模型定位「表 + 主键列 + 脚本列」后 JDBC 回查。
 读方向放不进拦截器：Hibernate 6 的 `Interceptor#onLoad` 没有调用点。
@@ -345,7 +342,7 @@ CONTENT 字段请显式调用「按正文执行」的那个重载。`invokeKey` 
 
 挂载方式是 Hibernate `Interceptor`（`hibernate.session_factory.interceptor`），
 不是 JPA 实体监听器，也不是 `AttributeConverter` 里写库 —— 后两者在 flush 期间追加的写动作
-会被 `ActionQueue` 丢弃，脚本行写不进去。约束与实测 SQL 轨迹见 [docs/design-notes.md](docs/design-notes.md)。
+会被 `ActionQueue` 丢弃，脚本行写不进去。约束与 SQL 轨迹见 [docs/design.md](docs/design.md)。
 
 关闭自动行为：`codingapi.script.entity-interceptor=false`，
 然后改用 `ScriptRepositorySupport`（JPA 之外的场景）或直接调 `ScriptKeyRefContext`。
@@ -399,6 +396,9 @@ Workflow saved = GroovyScriptBatchStore.on(workflow).save();        // upsert，
 Workflow replaced = GroovyScriptBatchStore.on(workflow).replace();  // 严格覆盖，key 必须已存在
 int deleted = GroovyScriptBatchStore.on(workflow).delete();         // 删除当前图引用的脚本
 Workflow synced = GroovyScriptBatchStore.on(workflow).sync(old);    // 保存当前图 + 删除旧图独有 key
+
+Collection<Workflow> savedAll = GroovyScriptBatchStore.saveAll(workflows); // 批量图，等价逐个 save
+int removed = GroovyScriptBatchStore.deleteByKeys(keys);                   // 按 key 显式批量删除
 ```
 
 约束与语义：
@@ -692,8 +692,9 @@ public ScriptKeyRefRepository scriptKeyRefRepository(JdbcOperations jdbcOperatio
 自动装配里 `scriptKeyRefRepository` 这个 `@Bean` 方法带 `@ConditionalOnMissingBean`，
 你的同名 Bean 会替换默认实现；也可以在启动时 `ScriptKeyRefContext.getInstance().register(repo)` 手工注入。
 
-代价是八个方法都要实现：`save` / `saveDraft` / `markReady` / `updateContent` /
-`deleteDraftsBefore` / `getMetaType` / `getByKey` / `delete`，草稿机制等于自己补一遍。
+代价是八个抽象方法都要实现：`save` / `saveDraft` / `markReady` / `updateContent` /
+`deleteDraftsBefore` / `getMetaType` / `getByKey` / `delete`；`saveAll` / `updateContentAll` /
+`findExistingKeys` / `deleteAll` 有逐条委托的默认实现，不强制覆盖。草稿机制等于自己补一遍。
 **只有「老表绝对不能动」时才选 B**；只要允许加一张表，A 的长期成本更低。
 
 #### 语义对照（KEY 路径下行为一致的部分）
@@ -787,33 +788,37 @@ mvn -P travis verify           # CI 口径：测试 + 覆盖率门槛（jacoco:c
 
 | 口径 | 行 | 分支 |
 |---|---|---|
-| jacoco 聚合（`jacoco-aggregate`） | 84.6% | 70.0% |
-| 各模块自身测试（framework / infra / interface / starter） | 51.1% / 63.1% / 83.3% / 100% | 45.1% / 48.0% / 58.3% / 100% |
+| jacoco 聚合（`jacoco-aggregate`） | 84.5% | 69.7% |
+| 各模块自身测试（framework / infra / interface / starter） | 57.8% / 71.1% / 83.3% / 100% | 49.6% / 56.1% / 58.3% / 100% |
 | Codecov `codecov/project` | 以 CI 读数为准（门槛 70%） | — |
 
 jacoco 与 Codecov 数字不同是口径差异：Codecov 把「部分覆盖（partial）」的行算作未覆盖，
 jacoco 只要有任一指令执行就算覆盖。门槛按 Codecov 的口径设，否则会天天红。
 
-用例分布（共 171 例）：framework 49 / infra 41 / interface 16 / starter 53 / examples 12。
+用例分布（共 203 例）：framework 64 / infra 48 / interface 16 / starter 63 / examples 12。
 
 覆盖范围：
 
-- framework（49 例）：`ScriptStatus` 枚举语义（落库值 / `of()` 归一 / 未知值抛错）、
-  三模字段识别（KEY / CONTENT / REF 混用）与模式冲突 fail-fast、对象图扫描（父类 / 子对象 / 集合 / 环形 / 浅扫描 / 按声明取字段）、
-  正文缓存命中与写入删除后的失效、跨实例失效广播失败不影响写入、
+- framework（64 例）：`ScriptStatus` 枚举语义（落库值 / `of()` 归一 / 未知值抛错）、
+  三模字段识别（KEY / CONTENT / REF 混用）与模式冲突 fail-fast、对象图扫描（父类 / 子对象 / 集合 / 环形 /
+  浅扫描 / 空值字段 / 按声明取字段）、正文缓存命中与写入删除后的失效、跨实例失效广播失败不影响写入、
   元数据上下文的注册 / 查询 / 清空 / 运行期 `extend`、
   `ScriptMetadataContext#schema` 的按需构建（每次现算、补丁重放、改元数据后 schema 自动跟随）、
   `GroovyMetadataScanner.scan(ScriptMetadata)` 的注解字段展开
-  （只收标注字段 / 嵌套展开 / 容器只给形状 / 环形去重 / JDK 类型不展开）；
-- infra（41 例）：JDBC 仓储的 upsert / 草稿 / 晋升 / 过期清理 / 并发插入回退 / 空正文兜底、
+  （只收标注字段 / 嵌套展开 / 容器只给形状 / 环形去重 / JDK 类型不展开）、
+  `GroovyScriptBatchStore` 的 save / replace / delete / sync（批内去重、同 key 不同正文失败、
+  非 REF 字段含空值 fail-fast、replace 存在性校验、sync 保留共用 key）；
+- infra（48 例）：JDBC 仓储的 upsert / 草稿 / 晋升 / 过期清理 / 并发插入回退 / 空正文兜底 /
+  批量 saveAll / updateContentAll / findExistingKeys / deleteAll、
   拦截器的两套重载（`Object` 与 `Serializable` 签名）、CONTENT 模式的插入写 key / 更新复用历史 key /
   历史 key 失效按原 key 重建 / 清空正文解绑 / 删除级联 / 未注册读取口时 fail-fast、删除失败传播、
   `ScriptContentConverter` 的读方向换值与缺失降级、
   元数据注册器（provider 收集 / 空返回 / 空 type / type 重复 / 重复执行幂等 / 字段引用校验）、
   `ScriptRepositorySupport` 的写入与删除；
-- starter（53 例）：引入 starter 后的端到端行为 —— CONTENT 新建 / 重载回正文 / 更新复用历史 key / 清空正文解绑 /
+- starter（63 例）：引入 starter 后的端到端行为 —— CONTENT 新建 / 重载回正文 / 更新复用历史 key / 清空正文解绑 /
   脚本行被删后按原 key 重建 / 删除级联、REF 新建与删除、KEY 不建脚本/不级联/按 key 执行/严格校验、三模混用、
   草稿创建/编辑/引用晋升/过期清理、`ScriptRepositorySupport` 处理嵌套与环、
+  `GroovyScriptBatchStore` 的批量保存 / 严格覆盖 / 删除 / sync / 按 key 删除 / 非 REF fail-fast、
   执行（声明方法 / 网关入口 / binds 注入 / 未声明方法退化为 run / 元数据缺失与空正文 fail-fast / 编译校验）、
   元数据注册（多类型 / 重复注册幂等 / 未声明 type 取不到）、
   `AutoConfigurationPackages` 注册（框架实体包与仓储包被追加、业务包不被覆盖）、
@@ -834,6 +839,6 @@ jacoco 只要有任一指令执行就算覆盖。门槛按 Codecov 的口径设�
 然后比对构建产物与仓库里的 `dist` 是否一致。改了 `.tsx` 却忘提交产物时，
 示例打进 jar 的仍是旧界面 —— 这种问题本地几乎发现不了，交给 CI 守。
 
-## 十一、设计决策
+## 十一、设计说明
 
-关键设计决策、约束与实测数据见 [docs/design-notes.md](docs/design-notes.md)。
+当前架构、数据模型、运行链路与边界见 [docs/design.md](docs/design.md)。
