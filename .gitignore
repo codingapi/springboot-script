@@ -38,8 +38,16 @@ build/
 ### WorkBuddy ###
 .workbuddy/
 
+### Issue worktrees ###
+.worktrees/
+
 ### 本地测试库 ###
 *.db.mv.db
 *.db.trace.db
 *.db.mv.db.tmp
 *.db.lock.db
+
+### 本地环境数据（非工程文件） ###
+.conda/
+b5bf2e54cb654f7b/
+environment.yml
