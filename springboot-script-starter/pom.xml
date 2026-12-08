@@ -5,11 +5,14 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>com.codingapi.script</groupId>
-        <artifactId>springboot-script-parant</artifactId>
+        <artifactId>springboot-script-parent</artifactId>
         <version>${revision}</version>
     </parent>
 
     <artifactId>springboot-script-starter</artifactId>
+
+    <name>springboot-script-starter</name>
+    <description>Spring Boot starter that auto-configures the Groovy script framework</description>
 
     <properties>
         <maven.compiler.source>17</maven.compiler.source>
