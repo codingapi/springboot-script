@@ -13,8 +13,12 @@
     </parent>
 
     <groupId>com.codingapi.script</groupId>
-    <artifactId>springboot-script-parant</artifactId>
+    <artifactId>springboot-script-parent</artifactId>
     <version>${revision}</version>
+
+    <url>https://github.com/codingapi/springboot-script</url>
+    <name>springboot-script-parent</name>
+    <description>Groovy script capability framework for Spring Boot</description>
 
 
     <properties>
@@ -141,17 +145,10 @@
 
 
 
-    <distributionManagement>
-        <repository>
-            <id>ossrh</id>
-            <url>https://oss.sonatype.org/service/local/staging/deploy/maven2/</url>
-        </repository>
-    </distributionManagement>
-
     <scm>
-        <connection>scm:git:https://github.com/codingapi/springboot-framework.git</connection>
-        <developerConnection>scm:git:https://github.com/codingapi/springboot-framework.git</developerConnection>
-        <url>https://github.com/codingapi/springboot-framework</url>
+        <connection>scm:git:https://github.com/codingapi/springboot-script.git</connection>
+        <developerConnection>scm:git:https://github.com/codingapi/springboot-script.git</developerConnection>
+        <url>https://github.com/codingapi/springboot-script</url>
         <tag>v${project.version}</tag>
     </scm>
 

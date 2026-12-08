@@ -5,11 +5,14 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>com.codingapi.script</groupId>
-        <artifactId>springboot-script-parant</artifactId>
+        <artifactId>springboot-script-parent</artifactId>
         <version>${revision}</version>
     </parent>
 
     <artifactId>springboot-script-annotation</artifactId>
+
+    <name>springboot-script-annotation</name>
+    <description>Annotations and editor schema model for Groovy scripts</description>
 
     <properties>
         <maven.compiler.source>17</maven.compiler.source>

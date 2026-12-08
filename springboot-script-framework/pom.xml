@@ -5,11 +5,14 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>com.codingapi.script</groupId>
-        <artifactId>springboot-script-parant</artifactId>
+        <artifactId>springboot-script-parent</artifactId>
         <version>${revision}</version>
     </parent>
 
     <artifactId>springboot-script-framework</artifactId>
+
+    <name>springboot-script-framework</name>
+    <description>Core script capability layer: value objects, schema generation, execution and caching</description>
 
     <properties>
         <maven.compiler.source>17</maven.compiler.source>

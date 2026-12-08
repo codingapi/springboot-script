@@ -2,11 +2,21 @@
 
 [![CI](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml/badge.svg)](https://github.com/codingapi/springboot-script/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/codingapi/springboot-script/branch/main/graph/badge.svg)](https://codecov.io/gh/codingapi/springboot-script)
+[![Maven Central](https://img.shields.io/maven-central/v/com.codingapi.script/springboot-script-starter.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/com.codingapi.script/springboot-script-starter)
 
 面向企业应用的 Groovy 脚本能力：脚本正文、类型元数据、业务字段三者解耦。
 脚本字段有三种模式：值是 key（`KEY`）、值是正文（`CONTENT`）、值对象同时携带正文与 key（`REF`）——
 逐字段声明、可在同一聚合里混用，数据库列始终存 key，模式之间互换不改表、不洗数据；
 存量代码用 `KEY` 即可零改动接入。
+
+## 版本说明
+
+| 版本线 | 最低 JDK 要求 | Spring Boot 版本 | 开发版本号 |
+|---|---|---|---|
+| 1.x | JDK 17 | Spring Boot 3.3.x | `1.0-SNAPSHOT` |
+
+项目使用 Maven `${revision}` CI-Friendly 版本机制，正式发布时通过 `-Drevision=x.y.z` 指定版本号，
+无需修改 pom；最新发布版本见顶部 Maven Central 徽章。
 
 ## 一、设计模型
 
@@ -73,6 +83,8 @@ JPA 扫描实体、Spring Data 扫描仓储用的「默认基包」因此变成�
 > `GroovyMetadata` 转成这个组件要的 `ScriptMetadata`（`examples/script-console/src/lib/metadata.ts`）。
 
 ### 1. 引入依赖
+
+最新发布版本见顶部 Maven Central 徽章；开发快照使用 `1.0-SNAPSHOT`。
 
 ```xml
 <dependency>

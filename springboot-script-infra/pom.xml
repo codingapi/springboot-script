@@ -5,11 +5,14 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>com.codingapi.script</groupId>
-        <artifactId>springboot-script-parant</artifactId>
+        <artifactId>springboot-script-parent</artifactId>
         <version>${revision}</version>
     </parent>
 
     <artifactId>springboot-script-infra</artifactId>
+
+    <name>springboot-script-infra</name>
+    <description>JPA entities, JDBC repositories and Hibernate interception for script persistence</description>
 
     <properties>
         <maven.compiler.source>17</maven.compiler.source>

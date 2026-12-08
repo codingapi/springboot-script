@@ -5,11 +5,14 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>com.codingapi.script</groupId>
-        <artifactId>springboot-script-parant</artifactId>
+        <artifactId>springboot-script-parent</artifactId>
         <version>${revision}</version>
     </parent>
 
     <artifactId>springboot-script-interface</artifactId>
+
+    <name>springboot-script-interface</name>
+    <description>REST endpoints for script metadata, content, validation and trial execution</description>
 
     <properties>
         <maven.compiler.source>17</maven.compiler.source>
