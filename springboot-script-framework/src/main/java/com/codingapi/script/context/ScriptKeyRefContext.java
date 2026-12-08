@@ -4,12 +4,19 @@ import com.codingapi.script.cache.ScriptCacheSynchronizer;
 import com.codingapi.script.cache.ScriptContentCache;
 import com.codingapi.script.domain.ScriptKeyRef;
 import com.codingapi.script.repository.ScriptKeyRefRepository;
+import com.codingapi.script.repository.ScriptRecord;
 import com.codingapi.script.scanner.ScriptRefField;
 import com.codingapi.script.scanner.ScriptRefFieldScanner;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -184,6 +191,83 @@ public class ScriptKeyRefContext {
         evictAndBroadcast(historyKey);
         log.debug("CONTENT 模式覆盖完成, metaType:{}, key:{}", metaType, historyKey);
         return ref;
+    }
+
+    /**
+     * 批量保存脚本（upsert）：key 为空的新脚本先生成 key，再整批写入。
+     * <p>
+     * 同一个 key 在批内出现多次时只写一次；但如果多个引用携带<b>不同正文</b>，
+     * 直接失败而不是任意保留一条 —— 同一 key 对应两份正文本身就是数据错误。
+     *
+     * @param records 脚本记录，可为空集合
+     */
+    public void saveAll(Collection<ScriptRecord> records) {
+        List<ScriptRecord> batch = prepareBatch(records, true);
+        if (batch.isEmpty()) {
+            return;
+        }
+        repository().saveAll(batch);
+        for (ScriptRecord record : batch) {
+            evictAndBroadcast(record.ref().key());
+        }
+        log.debug("脚本批量保存完成, size:{}", batch.size());
+    }
+
+    /**
+     * 批量严格覆盖：所有脚本必须已带 key 且行存在，只改正文、保留状态。
+     * <p>
+     * 与 {@link #saveAll(Collection)} 的区别：
+     * <ul>
+     *     <li>不生成新 key，任何 ref 的 key 为空都会在写库前失败；</li>
+     *     <li>先查存在性，任一 key 缺失整批失败，不产生半写入；</li>
+     *     <li>状态保持原样（草稿仍是草稿），不会因为一次编辑被晋升为正式脚本。</li>
+     * </ul>
+     *
+     * @param records 脚本记录，可为空集合
+     */
+    public void replaceAll(Collection<ScriptRecord> records) {
+        List<ScriptRecord> batch = prepareBatch(records, false);
+        if (batch.isEmpty()) {
+            return;
+        }
+        Set<String> keys = new LinkedHashSet<>();
+        for (ScriptRecord record : batch) {
+            keys.add(record.ref().key());
+        }
+        Set<String> existing = repository().findExistingKeys(keys);
+        List<String> missing = new ArrayList<>();
+        for (String key : keys) {
+            if (!existing.contains(key)) {
+                missing.add(key);
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException("replace 要求脚本行已存在, 缺失 key:" + missing);
+        }
+        repository().updateContentAll(batch);
+        for (String key : keys) {
+            evictAndBroadcast(key);
+        }
+        log.debug("脚本批量覆盖完成, size:{}", batch.size());
+    }
+
+    /**
+     * 批量删除脚本（空 key 自动忽略，重复 key 只删一次）。
+     *
+     * @param keys 脚本 key，可为空集合
+     * @return 删除数量
+     */
+    public int deleteAll(Collection<String> keys) {
+        Set<String> normalized = normalizeKeys(keys);
+        if (normalized.isEmpty()) {
+            return 0;
+        }
+        int deleted = repository().deleteAll(normalized);
+        for (String key : normalized) {
+            evictAndBroadcast(key);
+        }
+        log.debug("脚本批量删除完成, size:{}", normalized.size());
+        return deleted;
     }
 
     /**
@@ -417,6 +501,69 @@ public class ScriptKeyRefContext {
         repository().delete(key);
         evictAndBroadcast(key);
         log.debug("脚本删除完成, key:{}", key);
+    }
+
+    /**
+     * 批量写入前的归一化：过滤空记录、生成新 key、按 key 去重并校验正文一致。
+     *
+     * @param records      原始记录
+     * @param generateKeys 是否允许为新脚本生成 key（save=true，replace=false）
+     * @return 去重后的记录（保持首次出现顺序）
+     */
+    private List<ScriptRecord> prepareBatch(Collection<ScriptRecord> records, boolean generateKeys) {
+        Map<String, ScriptRecord> byKey = new LinkedHashMap<>();
+        if (records == null) {
+            return List.of();
+        }
+        for (ScriptRecord record : records) {
+            if (record == null || record.ref() == null) {
+                continue;
+            }
+            ScriptKeyRef ref = record.ref();
+            if (ref.key() == null) {
+                if (!generateKeys) {
+                    throw new IllegalArgumentException("replace 要求每个脚本都已持久化(key 不能为空), 正文:"
+                            + preview(ref.content()));
+                }
+                ref.bindKey(ScriptKeyGeneratorContext.getInstance().generate(record.metaType()));
+            } else if (ref.key().isBlank()) {
+                throw new IllegalArgumentException("脚本 key 不能为空白字符串, 正文:" + preview(ref.content()));
+            }
+            ScriptRecord previous = byKey.putIfAbsent(ref.key(), record);
+            if (previous != null && !sameContent(previous.ref(), ref)) {
+                throw new IllegalStateException("同一 key 对应多个不同正文, key:" + ref.key());
+            }
+        }
+        return List.copyOf(byKey.values());
+    }
+
+    /**
+     * 过滤空 key 并去重
+     */
+    private Set<String> normalizeKeys(Collection<String> keys) {
+        Set<String> normalized = new LinkedHashSet<>();
+        if (keys == null) {
+            return normalized;
+        }
+        for (String key : keys) {
+            if (key != null && !key.isBlank()) {
+                normalized.add(key);
+            }
+        }
+        return normalized;
+    }
+
+    private boolean sameContent(ScriptKeyRef first, ScriptKeyRef second) {
+        String firstContent = first.content() == null ? "" : first.content();
+        String secondContent = second.content() == null ? "" : second.content();
+        return firstContent.equals(secondContent);
+    }
+
+    private String preview(String content) {
+        if (content == null) {
+            return "null";
+        }
+        return content.length() <= 64 ? content : content.substring(0, 64) + "...";
     }
 
     /**
