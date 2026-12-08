@@ -466,3 +466,42 @@ Hibernate 会多注册两个实体（不多建表，反正是自己的表）。
 - `ScriptRepositorySupport`（非 JPA 路径）**不处理 CONTENT**：它拿不到「这一行的旧列值」，
   这类字段会被跳过（只打 debug 日志），脚本行与列里的 key 都不会被维护 —— 用 CONTENT 就必须走
   实体拦截器；KEY / REF 在该路径下正常工作。
+
+## 17. 文档型聚合：只保留 REF 批量存储，不做模式转换器
+
+**背景**：`@Lob` 一列装整个聚合（`nodes` + `strategies` 的 JSON）时，脚本字段不是实体属性，
+KEY / CONTENT / REF 三套 JPA 挂载点（converter、拦截器 state、主键回查）全部失效。
+最初考虑过 `GroovyScriptTransformer`（传入对象 + 目标模式，返回同一对象），最终放弃。
+
+**为什么不做转换器**：
+
+- `ScriptMode` 决定 Java 字段类型：KEY / CONTENT 是 `String`，REF 是 `ScriptKeyRef`。
+  目标模式跨类型时，同一个字段装不下目标结构；返回新对象则要通用克隆/换类，框架无法可靠做到。
+- KEY ↔ CONTENT 同为 `String`，看似可原地转换，但 CONTENT → KEY 必须先落库才有 key，
+  纯转换只能产出悬空 key；转换后注解仍是 CONTENT，二次扫描会把 key 当正文。
+- 因此“instance + mode → instance”没有通用合法语义，转换能力取消。
+
+**唯一入口：`GroovyScriptBatchStore`（REF-only）**
+
+REF 是唯一同时携带正文与 key 的形态：保存不需要历史 key 回查、不需要模式参数、
+对象里放的就是最终要写入的两样东西。对象图出现 KEY / CONTENT 字段时，
+用 `ScriptRefFieldScanner#scanIncludingEmpty` 连空值字段一起看见并 fail-fast。
+
+| 操作 | 语义 | 新建 key | 删除行 | 状态 |
+|---|---|---|---|---|
+| `save` | upsert | 是 | 否 | READY |
+| `replace` | 严格覆盖，key 必须已存在 | 否 | 否 | 保持原状态 |
+| `delete` | 删除当前对象图引用的脚本 | - | 是 | - |
+| `deleteByKeys` | 按 key 显式批量删除 | - | 是 | - |
+| `sync(previous)` | 当前图 upsert + 旧图独有 key 删除 | 是 | 是 | 按 save |
+
+**批量与事务**：
+
+- 仓储 SPI 增加 `saveAll` / `updateContentAll` / `findExistingKeys` / `deleteAll`；
+  默认实现逐条委托，JDBC 实现用 `batchUpdate` + 分片 IN（默认 500）。
+- `replace` 的存在性校验独立于 update 影响行数：部分数据库在值未变化时也返回 0，
+  不能据此判定「行不存在」。
+- `saveAll` 对 update 返回 0 的记录再查存在性，确实缺失才 insert；
+  insert 与并发写入撞主键时回退为逐条 upsert。
+- 所有写入使用调用方事务，不做独立事务；与 Hibernate 拦截器互斥使用。
+- REF 语义是「脚本从属于聚合」，`delete` 不做引用计数；共享 key 仍应使用 KEY 模式。

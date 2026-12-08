@@ -5,7 +5,15 @@ import com.codingapi.script.domain.ScriptStatus;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcOperations;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * 脚本表 JDBC 实现。
@@ -47,6 +55,15 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
 
     private static final String DELETE_BY_KEY = "delete from t_script_key where id = ?";
 
+    private static final String SELECT_EXISTING_KEYS = "select id from t_script_key where id in (%s)";
+
+    private static final String DELETE_IN = "delete from t_script_key where id in (%s)";
+
+    /**
+     * 单批语句数量上限，避免 IN 列表与 JDBC batch 过大
+     */
+    private static final int BATCH_SIZE = 500;
+
     private final JdbcOperations jdbcTemplate;
 
     public ScriptKeyRefRepositoryImpl(JdbcOperations jdbcTemplate) {
@@ -80,6 +97,87 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
                 scriptKeyRef.key()) > 0;
     }
 
+    /**
+     * 批量 upsert：先整批 update，未命中的再判断是真缺失还是「值未变化返回 0」。
+     * <p>
+     * 不能直接以 update 影响行数为 0 判定缺失：MySQL 默认在值未变化时也返回 0。
+     * 所以对 0 行的记录再查一次存在性，只有确实不存在的才 insert；
+     * insert 与并发写入撞主键时回退为逐条 update。
+     */
+    @Override
+    public void saveAll(Collection<ScriptRecord> records) {
+        List<ScriptRecord> batch = distinct(records);
+        if (batch.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        int[] affected = jdbcTemplate.batchUpdate(UPSERT_UPDATE, updateArgs(batch, now));
+        List<ScriptRecord> missed = new ArrayList<>();
+        for (int i = 0; i < affected.length; i++) {
+            if (affected[i] == 0) {
+                missed.add(batch.get(i));
+            }
+        }
+        if (missed.isEmpty()) {
+            return;
+        }
+        Set<String> existing = findExistingKeys(missed.stream().map(record -> record.ref().key()).toList());
+        List<ScriptRecord> inserts = new ArrayList<>();
+        for (ScriptRecord record : missed) {
+            if (!existing.contains(record.ref().key())) {
+                inserts.add(record);
+            }
+        }
+        if (inserts.isEmpty()) {
+            return;
+        }
+        try {
+            jdbcTemplate.batchUpdate(INSERT, insertArgs(inserts, now));
+        } catch (DuplicateKeyException e) {
+            // 并发链路先插入了同一 key：回退为逐条 upsert，避免整批失败
+            for (ScriptRecord record : inserts) {
+                upsert(record.metaType(), record.ref(), ScriptStatus.READY);
+            }
+        }
+    }
+
+    @Override
+    public void updateContentAll(Collection<ScriptRecord> records) {
+        List<ScriptRecord> batch = distinct(records);
+        if (batch.isEmpty()) {
+            return;
+        }
+        jdbcTemplate.batchUpdate(UPDATE_CONTENT, contentArgs(batch, System.currentTimeMillis()));
+    }
+
+    @Override
+    public Set<String> findExistingKeys(Collection<String> keys) {
+        Set<String> normalized = normalizeKeys(keys);
+        Set<String> existing = new LinkedHashSet<>();
+        if (normalized.isEmpty()) {
+            return existing;
+        }
+        for (List<String> chunk : partition(new ArrayList<>(normalized))) {
+            String sql = String.format(SELECT_EXISTING_KEYS, placeholders(chunk.size()));
+            existing.addAll(jdbcTemplate.queryForList(sql, String.class, chunk.toArray()));
+        }
+        return existing;
+    }
+
+    @Override
+    public int deleteAll(Collection<String> keys) {
+        Set<String> normalized = normalizeKeys(keys);
+        if (normalized.isEmpty()) {
+            return 0;
+        }
+        int deleted = 0;
+        for (List<String> chunk : partition(new ArrayList<>(normalized))) {
+            String sql = String.format(DELETE_IN, placeholders(chunk.size()));
+            deleted += jdbcTemplate.update(sql, chunk.toArray());
+        }
+        return deleted;
+    }
+
     @Override
     public String getMetaType(String key) {
         List<String> rows = jdbcTemplate.queryForList(SELECT_META_TYPE, String.class, key);
@@ -94,6 +192,86 @@ public class ScriptKeyRefRepositoryImpl implements ScriptKeyRefRepository {
     @Override
     public int deleteDraftsBefore(long time) {
         return jdbcTemplate.update(DELETE_EXPIRED_DRAFTS, ScriptStatus.DRAFT.name(), time);
+    }
+
+    /**
+     * 按 key 去重；同一 key 携带不同正文属于数据错误，直接失败。
+     */
+    private List<ScriptRecord> distinct(Collection<ScriptRecord> records) {
+        if (records == null || records.isEmpty()) {
+            return List.of();
+        }
+        Map<String, ScriptRecord> byKey = new LinkedHashMap<>();
+        for (ScriptRecord record : records) {
+            if (record == null || record.ref() == null) {
+                continue;
+            }
+            String key = record.ref().key();
+            if (key == null || key.isBlank()) {
+                throw new IllegalArgumentException("脚本 key 不能为空");
+            }
+            ScriptRecord previous = byKey.putIfAbsent(key, record);
+            if (previous != null && !Objects.equals(content(previous.ref()), content(record.ref()))) {
+                throw new IllegalStateException("同一 key 对应多个不同正文, key:" + key);
+            }
+        }
+        return List.copyOf(byKey.values());
+    }
+
+    private Set<String> normalizeKeys(Collection<String> keys) {
+        Set<String> normalized = new LinkedHashSet<>();
+        if (keys == null) {
+            return normalized;
+        }
+        for (String key : keys) {
+            if (key != null && !key.isBlank()) {
+                normalized.add(key);
+            }
+        }
+        return normalized;
+    }
+
+    private List<Object[]> updateArgs(List<ScriptRecord> records, long now) {
+        List<Object[]> args = new ArrayList<>(records.size());
+        for (ScriptRecord record : records) {
+            ScriptKeyRef ref = record.ref();
+            args.add(new Object[]{content(ref), record.metaType(), now, ScriptStatus.READY.name(), ref.key()});
+        }
+        return args;
+    }
+
+    private List<Object[]> insertArgs(List<ScriptRecord> records, long now) {
+        List<Object[]> args = new ArrayList<>(records.size());
+        for (ScriptRecord record : records) {
+            ScriptKeyRef ref = record.ref();
+            args.add(new Object[]{ref.key(), record.metaType(), content(ref), now, ScriptStatus.READY.name()});
+        }
+        return args;
+    }
+
+    private List<Object[]> contentArgs(List<ScriptRecord> records, long now) {
+        List<Object[]> args = new ArrayList<>(records.size());
+        for (ScriptRecord record : records) {
+            ScriptKeyRef ref = record.ref();
+            args.add(new Object[]{content(ref), record.metaType(), now, ref.key()});
+        }
+        return args;
+    }
+
+    private String content(ScriptKeyRef ref) {
+        return ref.content() == null ? "" : ref.content();
+    }
+
+    private List<List<String>> partition(List<String> keys) {
+        List<List<String>> chunks = new ArrayList<>();
+        for (int i = 0; i < keys.size(); i += BATCH_SIZE) {
+            chunks.add(keys.subList(i, Math.min(i + BATCH_SIZE, keys.size())));
+        }
+        return chunks;
+    }
+
+    private String placeholders(int size) {
+        return String.join(",", Collections.nCopies(size, "?"));
     }
 
     /**

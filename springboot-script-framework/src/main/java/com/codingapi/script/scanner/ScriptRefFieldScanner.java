@@ -75,7 +75,26 @@ public final class ScriptRefFieldScanner {
      * @return 脚本字段列表，字段值为 null 的跳过
      */
     public static List<ScriptRefField> scan(Object target) {
-        Traversal traversal = new Traversal(true);
+        Traversal traversal = new Traversal(true, false);
+        traversal.visit(target, 0);
+        return traversal.result;
+    }
+
+    /**
+     * 深度扫描，但<b>保留空值字段</b>。
+     * <p>
+     * {@link #scan(Object)} 会跳过值为 null 的脚本字段（空值表示「未配置」，不参与持久化）。
+     * 批量存储需要另一份视图：它必须先确认对象图里的脚本字段<b>全部是 REF</b>，
+     * 即使某个 KEY / CONTENT 字段当前为 null 也要被看见并拒绝，否则类型约束会随字段值隐式失效。
+     * <p>
+     * 空值字段以 {@code null} 值出现在结果里：{@code ref()} / {@code key()} / {@code content()}
+     * 返回 null，模式仍可读取。
+     *
+     * @param target 目标对象
+     * @return 脚本字段列表，包含空值字段
+     */
+    public static List<ScriptRefField> scanIncludingEmpty(Object target) {
+        Traversal traversal = new Traversal(true, true);
         traversal.visit(target, 0);
         return traversal.result;
     }
@@ -87,7 +106,7 @@ public final class ScriptRefFieldScanner {
      * @return 脚本字段列表
      */
     public static List<ScriptRefField> scanShallow(Object target) {
-        Traversal traversal = new Traversal(false);
+        Traversal traversal = new Traversal(false, false);
         traversal.visit(target, 0);
         return traversal.result;
     }
@@ -199,12 +218,14 @@ public final class ScriptRefFieldScanner {
     private static final class Traversal {
 
         private final boolean deep;
+        private final boolean includeEmpty;
         private final Set<Object> visitedNodes = Collections.newSetFromMap(new IdentityHashMap<>());
         private final Set<Object> visitedRefs = Collections.newSetFromMap(new IdentityHashMap<>());
         private final List<ScriptRefField> result = new ArrayList<>();
 
-        private Traversal(boolean deep) {
+        private Traversal(boolean deep, boolean includeEmpty) {
             this.deep = deep;
+            this.includeEmpty = includeEmpty;
         }
 
         private void visit(Object target, int depth) {
@@ -259,20 +280,28 @@ public final class ScriptRefFieldScanner {
                 String metaType = metaType(annotation);
                 switch (mode) {
                     case REF -> {
-                        if (value instanceof ScriptKeyRef ref && this.visitedRefs.add(ref)) {
-                            this.result.add(ScriptRefField.ref(field, metaType, ref));
+                        if (value instanceof ScriptKeyRef ref) {
+                            if (this.visitedRefs.add(ref)) {
+                                this.result.add(ScriptRefField.ref(field, metaType, ref));
+                            }
+                        } else if (this.includeEmpty) {
+                            this.result.add(ScriptRefField.ref(field, metaType, null));
                         }
                     }
                     case CONTENT -> {
                         // CONTENT 模式：字段值就是正文，空值视为「未配置脚本」，不参与持久化
                         if (value instanceof String content && !content.isBlank()) {
                             this.result.add(ScriptRefField.content(field, metaType, content));
+                        } else if (this.includeEmpty) {
+                            this.result.add(ScriptRefField.content(field, metaType, null));
                         }
                     }
                     default -> {
                         // KEY 模式：字段值就是 key，空值视为「未配置脚本」，不参与持久化
                         if (value instanceof String key && !key.isBlank()) {
                             this.result.add(ScriptRefField.key(field, metaType, key));
+                        } else if (this.includeEmpty) {
+                            this.result.add(ScriptRefField.key(field, metaType, null));
                         }
                     }
                 }

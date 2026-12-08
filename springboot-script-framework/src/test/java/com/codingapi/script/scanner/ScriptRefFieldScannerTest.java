@@ -118,6 +118,20 @@ public class ScriptRefFieldScannerTest {
         private String name;
     }
 
+    /**
+     * 空值字段：普通扫描会跳过，批量存储需要看见它们的声明模式
+     */
+    static class EmptyMixed {
+        @GroovyScript(type = "legacy")
+        String keyScript;
+
+        @GroovyScript(type = "body", mode = ScriptMode.CONTENT)
+        String bodyScript;
+
+        @GroovyScript(type = "ref", mode = ScriptMode.REF)
+        ScriptKeyRef refScript;
+    }
+
     @Test
     public void scan_shouldFindSuperclassField() {
         Order order = new Order();
@@ -328,5 +342,40 @@ public class ScriptRefFieldScannerTest {
 
         Assertions.assertNotNull(field);
         Assertions.assertEquals(ScriptMode.KEY, ScriptRefFieldScanner.resolveMode(field));
+    }
+
+    /**
+     * 普通扫描跳过空值；scanIncludingEmpty 保留空值并带出声明模式
+     */
+    @Test
+    public void scanIncludingEmpty_shouldKeepEmptyFieldsAndModes() {
+        EmptyMixed target = new EmptyMixed();
+
+        Assertions.assertTrue(ScriptRefFieldScanner.scan(target).isEmpty());
+        List<ScriptRefField> fields = ScriptRefFieldScanner.scanIncludingEmpty(target);
+
+        Assertions.assertEquals(3, fields.size());
+        Assertions.assertTrue(fields.stream().anyMatch(ScriptRefField::isKeyMode));
+        Assertions.assertTrue(fields.stream().anyMatch(ScriptRefField::isContentMode));
+        Assertions.assertTrue(fields.stream().anyMatch(ScriptRefField::isRefMode));
+        Assertions.assertTrue(fields.stream().allMatch(field -> field.rawValue() == null));
+        Assertions.assertTrue(fields.stream().anyMatch(field -> "legacy".equals(field.metaType())));
+        Assertions.assertTrue(fields.stream().anyMatch(field -> "body".equals(field.metaType())));
+        Assertions.assertTrue(fields.stream().anyMatch(field -> "ref".equals(field.metaType())));
+    }
+
+    /**
+     * 非空字段在 scanIncludingEmpty 下仍然只出现一次
+     */
+    @Test
+    public void scanIncludingEmpty_shouldCollectNonNullFieldsOnce() {
+        Mixed target = new Mixed();
+        target.keyScript = "legacy-key";
+        target.bodyScript = "println 'body'";
+        target.refScript = ScriptKeyRef.of("println 'ref'");
+
+        List<ScriptRefField> fields = ScriptRefFieldScanner.scanIncludingEmpty(target);
+
+        Assertions.assertEquals(3, fields.size());
     }
 }
