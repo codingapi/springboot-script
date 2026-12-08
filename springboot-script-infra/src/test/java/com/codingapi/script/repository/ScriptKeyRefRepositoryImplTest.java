@@ -9,10 +9,13 @@ import org.springframework.jdbc.core.JdbcOperations;
 import org.springframework.jdbc.core.RowMapper;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -160,5 +163,86 @@ public class ScriptKeyRefRepositoryImplTest {
         this.repository.delete("k1");
 
         verify(this.jdbc).update(eq("delete from t_script_key where id = ?"), eq("k1"));
+    }
+
+    private ScriptRecord record(String key, String content) {
+        return new ScriptRecord("order", ref(key, content));
+    }
+
+    @Test
+    public void saveAll_shouldUpdateThenInsertMissingRows() {
+        when(this.jdbc.batchUpdate(eq(UPSERT_UPDATE), anyList())).thenReturn(new int[]{1, 0});
+        when(this.jdbc.queryForList(startsWith("select id from t_script_key where id in"),
+                eq(String.class), any(Object[].class))).thenReturn(List.of());
+        when(this.jdbc.batchUpdate(eq(INSERT), anyList())).thenReturn(new int[]{1});
+
+        this.repository.saveAll(List.of(record("k1", "a"), record("k2", "b")));
+
+        verify(this.jdbc).batchUpdate(eq(UPSERT_UPDATE), anyList());
+        verify(this.jdbc).batchUpdate(eq(INSERT), anyList());
+    }
+
+    @Test
+    public void saveAll_shouldSkipInsertWhenMissedRowStillExists() {
+        // MySQL 在值未变化时 update 返回 0：存在性检查必须把它判为「已存在」，不能重复插入
+        when(this.jdbc.batchUpdate(eq(UPSERT_UPDATE), anyList())).thenReturn(new int[]{0});
+        when(this.jdbc.queryForList(startsWith("select id from t_script_key where id in"),
+                eq(String.class), any(Object[].class))).thenReturn(List.of("k1"));
+
+        this.repository.saveAll(List.of(record("k1", "a")));
+
+        verify(this.jdbc, never()).batchUpdate(eq(INSERT), anyList());
+    }
+
+    @Test
+    public void saveAll_shouldFallbackToUpsertWhenInsertConflicts() {
+        when(this.jdbc.batchUpdate(eq(UPSERT_UPDATE), anyList())).thenReturn(new int[]{0});
+        when(this.jdbc.queryForList(startsWith("select id from t_script_key where id in"),
+                eq(String.class), any(Object[].class))).thenReturn(List.of());
+        when(this.jdbc.batchUpdate(eq(INSERT), anyList()))
+                .thenThrow(new DuplicateKeyException("dup"));
+        when(this.jdbc.update(eq(UPSERT_UPDATE), any(Object[].class))).thenReturn(1);
+
+        this.repository.saveAll(List.of(record("k1", "a")));
+
+        verify(this.jdbc).update(eq(UPSERT_UPDATE), any(Object[].class));
+    }
+
+    @Test
+    public void saveAll_shouldIgnoreEmptyInput() {
+        this.repository.saveAll(List.of());
+
+        verify(this.jdbc, never()).batchUpdate(anyString(), anyList());
+    }
+
+    @Test
+    public void updateContentAll_shouldBatchUpdateWithoutStatus() {
+        when(this.jdbc.batchUpdate(eq(UPDATE_CONTENT), anyList())).thenReturn(new int[]{1});
+
+        this.repository.updateContentAll(List.of(record("k1", "a")));
+
+        verify(this.jdbc).batchUpdate(eq(UPDATE_CONTENT), anyList());
+    }
+
+    @Test
+    public void findExistingKeys_shouldQueryInOneStatement() {
+        when(this.jdbc.queryForList(startsWith("select id from t_script_key where id in"),
+                eq(String.class), any(Object[].class))).thenReturn(List.of("k1", "k2"));
+
+        Set<String> existing = this.repository.findExistingKeys(List.of("k1", "k1", " ", "k2"));
+
+        Assertions.assertEquals(Set.of("k1", "k2"), existing);
+    }
+
+    @Test
+    public void deleteAll_shouldDeleteInOneStatementAndIgnoreBlanks() {
+        when(this.jdbc.update(startsWith("delete from t_script_key where id in"),
+                any(Object[].class))).thenReturn(2);
+
+        int deleted = this.repository.deleteAll(List.of("k1", "k1", " ", "k2"));
+
+        Assertions.assertEquals(2, deleted);
+        verify(this.jdbc).update(startsWith("delete from t_script_key where id in"),
+                any(Object[].class));
     }
 }

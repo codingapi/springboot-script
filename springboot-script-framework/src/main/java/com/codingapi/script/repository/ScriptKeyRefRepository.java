@@ -2,6 +2,10 @@ package com.codingapi.script.repository;
 
 import com.codingapi.script.domain.ScriptKeyRef;
 
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
 /**
  * 脚本数据仓储（只负责脚本行的增删查，不承担 key 的生成与生命周期）
  * <p>
@@ -88,4 +92,83 @@ public interface ScriptKeyRefRepository {
      * @param key 脚本 key
      */
     void delete(String key);
+
+    /**
+     * 批量保存脚本（upsert 语义）。
+     * <p>
+     * 默认逐条委托 {@link #save(String, ScriptKeyRef)}，保证已有实现不需要改动；
+     * JDBC 实现会覆盖成真正的批量语句。传入的 key 必须非空
+     * （新脚本的 key 由上层生成并回填）。
+     *
+     * @param records 脚本记录，可为空集合
+     */
+    default void saveAll(Collection<ScriptRecord> records) {
+        if (records == null) {
+            return;
+        }
+        for (ScriptRecord record : records) {
+            save(record.metaType(), record.ref());
+        }
+    }
+
+    /**
+     * 批量覆盖正文：key 不存在时什么也不做，<b>保持原状态</b>。
+     * <p>
+     * 是否要求 key 全部存在由上层（严格 replace）先做存在性校验；
+     * 本方法只负责写，不把「影响行数为 0」当成 key 不存在的证据 ——
+     * 部分数据库在值未变化时也会返回 0。
+     *
+     * @param records 脚本记录，可为空集合
+     */
+    default void updateContentAll(Collection<ScriptRecord> records) {
+        if (records == null) {
+            return;
+        }
+        for (ScriptRecord record : records) {
+            updateContent(record.metaType(), record.ref());
+        }
+    }
+
+    /**
+     * 查询哪些 key 已经存在。
+     * <p>
+     * 默认逐条查询，JDBC 实现会覆盖成一次 IN 查询。
+     * 用于 replace 的写入前校验，不能省略：否则会把「缺行」静默当成成功。
+     *
+     * @param keys 待查询的 key，可为空集合
+     * @return 已存在的 key（保持入参顺序、去重）
+     */
+    default Set<String> findExistingKeys(Collection<String> keys) {
+        Set<String> existing = new LinkedHashSet<>();
+        if (keys == null) {
+            return existing;
+        }
+        for (String key : keys) {
+            if (key != null && !key.isBlank() && getByKey(key) != null) {
+                existing.add(key);
+            }
+        }
+        return existing;
+    }
+
+    /**
+     * 批量删除脚本。
+     *
+     * @param keys 脚本 key，可为空集合
+     * @return 删除的 key 数量（实现可返回实际影响行数）
+     */
+    default int deleteAll(Collection<String> keys) {
+        if (keys == null) {
+            return 0;
+        }
+        int deleted = 0;
+        for (String key : keys) {
+            if (key == null || key.isBlank()) {
+                continue;
+            }
+            delete(key);
+            deleted++;
+        }
+        return deleted;
+    }
 }

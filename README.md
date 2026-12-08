@@ -389,6 +389,28 @@ orderRepository.save(order);
 草稿与正式脚本共用同一张表、同一套列，只有 `status` 列不同（历史行 `status` 为 `null`，等同正式），
 所以升级不需要洗数据。
 
+### 文档型聚合：REF 批量存储
+
+`@Lob` JSON 一列装整个聚合（流程定义、策略集）时，脚本字段不在实体列上，
+Hibernate 拦截器没有挂载点。这类对象用 `GroovyScriptBatchStore` 显式处理：
+
+```java
+Workflow saved = GroovyScriptBatchStore.on(workflow).save();        // upsert，回填 key
+Workflow replaced = GroovyScriptBatchStore.on(workflow).replace();  // 严格覆盖，key 必须已存在
+int deleted = GroovyScriptBatchStore.on(workflow).delete();         // 删除当前图引用的脚本
+Workflow synced = GroovyScriptBatchStore.on(workflow).sync(old);    // 保存当前图 + 删除旧图独有 key
+```
+
+约束与语义：
+
+- **只接受 REF**：对象图里的脚本字段必须是 `ScriptKeyRef`；出现 KEY / CONTENT 字段
+  （即使当前为 null）在写库前 fail-fast，避免把正文当 key；
+- `save` 是 upsert，新脚本生成 key；`replace` 不生成 key、不做 upsert，
+  任一 key 缺行整批失败，且保留原状态（草稿仍是草稿）；
+- `sync(previous)` = `save(current)` + `delete(previousKeys - currentKeys)`，用于节点增删后的整组对齐；
+- 所有操作批量执行、使用调用方事务；批量写失败整体回滚；
+- 与 JPA 拦截器分工：实体继续走拦截器，文档对象走本入口，同一对象不要同时走两套。
+
 ### 缓存
 
 - 正文按 key 做 LRU（默认 1000 条，`codingapi.script.cache-size` 可调）；
